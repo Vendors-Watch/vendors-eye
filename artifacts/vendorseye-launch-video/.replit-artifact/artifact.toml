@@ -1,0 +1,20 @@
+kind = "video"
+videoAspectRatio = "16:9"
+previewPath = "/vendorseye-launch-video/"
+title = "Vendors Eye — Launch Film"
+description = "A short animated product presentation introducing Vendors Eye, the platform that monitors trusted provider sources and turns meaningful changes into evidence-based analysis and recommendations."
+version = "1.0.0"
+id = "artifacts/vendorseye-launch-video"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/vendorseye-launch-video/" ]
+localPort = 23640
+
+[services.development]
+run = "pnpm --filter @workspace/vendorseye-launch-video run dev"
+
+[services.env]
+PORT = "23640"
+BASE_PATH = "/vendorseye-launch-video/"

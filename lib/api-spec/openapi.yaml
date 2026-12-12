@@ -1,0 +1,4174 @@
+openapi: 3.1.0
+info:
+  # Do not change the title, if the title changes, the import paths will be broken
+  title: Api
+  version: 0.1.0
+  description: API specification
+servers:
+  - url: /api
+    description: Base API path
+tags:
+  - name: health
+    description: Health operations
+  - name: auth
+    description: Managed account session status
+  - name: workspaces
+    description: Self-service organization workspaces and invitations
+  - name: dashboard
+    description: Dashboard summary and recent activity
+  - name: vendors
+    description: Curated AI vendor catalog
+  - name: services
+    description: Workspace services and vendor dependencies
+  - name: sources
+    description: Configured provider source pages
+  - name: changes
+    description: Detected provider changes and review actions
+  - name: profile
+    description: Team exposure profile
+  - name: notifications
+    description: Weekly digest and urgent alert routing
+  - name: slack
+    description: Workspace Slack integration and routing
+  - name: billing
+    description: Workspace Paddle subscriptions and checkout
+  - name: ai-settings
+    description: Administrator-only server-side AI provider routing
+  - name: feedback
+    description: Authenticated product feedback
+  - name: contact
+    description: Public sales and enterprise inquiries
+  - name: admin
+    description: Administrator-only workspace operations
+  - name: platform-admin
+    description: Allowlisted Vendors Eye platform operator analytics
+paths:
+  /billing/paddle/config:
+    get:
+      operationId: getPaddleCheckoutConfig
+      tags: [billing]
+      summary: Get public checkout availability and browser initialization settings
+      responses:
+        "200":
+          description: Public settings only; never includes a server API key or signing secret
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PaddleCheckoutConfig" }
+  /billing/paddle/checkout:
+    post:
+      operationId: createPaddleCheckout
+      tags: [billing]
+      summary: Create a Paddle checkout for the active workspace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PaddleCheckoutInput" }
+      responses:
+        "200":
+          description: Checkout link created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PaddleCheckoutResponse" }
+        "401": { description: Authentication is required }
+        "403": { description: Workspace administrator access is required }
+        "409": { description: Workspace already has an active paid subscription }
+        "503": { description: Paddle checkout is not configured or enabled }
+  /billing/paddle/pending-checkout/cancel:
+    post:
+      operationId: cancelPaddlePendingCheckout
+      tags: [billing]
+      summary: Cancel the confirmed reservation for the active workspace's pending Paddle checkout
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PaddlePendingCheckoutCancellationInput" }
+      responses:
+        "200":
+          description: Paddle confirmed the checkout is no longer payable
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PaddlePendingCheckoutCancellationResponse" }
+        "401": { description: Authentication is required }
+        "403": { description: Workspace administrator access is required }
+        "404": { description: No pending checkout exists for the active billing environment }
+        "409": { description: The reservation changed or the checkout is not cancelable }
+        "422": { description: The checkout reservation input is invalid }
+        "503": { description: Paddle cancellation is not configured }
+        "502": { description: Paddle did not confirm checkout cancellation }
+        "500": { description: Paddle confirmed cancellation but local reservation cleanup failed }
+  /billing/paddle/checkout-history:
+    get:
+      operationId: listPaddleCheckoutHistory
+      tags: [billing]
+      summary: List checkout cancellation and recovery history for the active billing workspace
+      parameters:
+        - name: workspaceId
+          in: query
+          required: false
+          description: Confirmed workspace ID; requests are rejected if it is no longer active
+          schema: { type: string, maxLength: 255 }
+      responses:
+        "200":
+          description: Recent checkout outcomes for the active Paddle environment
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/PaddleCheckoutHistoryEntry" }
+        "401": { description: Authentication is required }
+        "403": { description: Active billing workspace administrator access is required }
+        "404": { description: Active workspace could not be found }
+        "409": { description: The active workspace changed }
+        "503": { description: Paddle environment is not configured }
+  /billing/paddle/portal-session:
+    post:
+      operationId: createPaddlePortalSession
+      tags: [billing]
+      summary: Create a Paddle subscription management session for the active workspace
+      responses:
+        "200":
+          description: Temporary subscription management link created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PaddlePortalSessionResponse" }
+        "401": { description: Authentication is required }
+        "403": { description: Workspace administrator access is required }
+        "404": { description: Active workspace could not be found }
+        "409": { description: Workspace does not have a manageable paid subscription }
+        "503": { description: Paddle billing management is not configured }
+        "502": { description: Paddle did not return a valid portal session }
+  /billing/paddle/summary:
+    get:
+      operationId: getPaddleBillingSummary
+      tags: [billing]
+      summary: Get the active workspace's current billing summary
+      responses:
+        "200":
+          description: Current billing state for the active workspace or its billing owner
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PaddleBillingSummary" }
+        "401": { description: Authentication is required }
+        "403": { description: Active workspace administrator access is required }
+        "404": { description: Active workspace or billing workspace could not be found }
+  /billing/paddle/webhook:
+    post:
+      operationId: receivePaddleWebhook
+      tags: [billing]
+      summary: Receive and verify Paddle subscription events
+      description: Paddle-only endpoint. The request body is authenticated with the Paddle-Signature header.
+      parameters:
+        - name: Paddle-Signature
+          in: header
+          required: true
+          schema: { type: string }
+      responses:
+        "200": { description: Event applied or safely ignored }
+        "400": { description: Invalid or unverifiable event }
+        "503": { description: Webhook signing secret is not configured }
+  /billing/paddle/ignored-events:
+    get:
+      operationId: listPaddleIgnoredEvents
+      tags: [admin]
+      summary: List recoverable Paddle billing events for the active workspace
+      parameters:
+        - name: workspaceId
+          in: query
+          required: false
+          description: Confirmed workspace ID; requests are rejected if it is no longer active
+          schema: { type: string, maxLength: 255 }
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque workspace-bound cursor returned in the X-Next-Cursor response header
+          schema: { type: string, maxLength: 2048 }
+      responses:
+        "200":
+          description: Paddle events ignored because their price was not configured
+          headers:
+            X-Next-Cursor:
+              description: Opaque cursor for the next page; omitted when there are no more events
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/PaddleIgnoredEvent" }
+        "403": { description: An active workspace administrator is required }
+  /billing/paddle/recovery-history:
+    get:
+      operationId: listPaddleRecoveryHistory
+      tags: [admin]
+      summary: List Paddle billing recovery history for the active workspace
+      parameters:
+        - name: workspaceId
+          in: query
+          required: false
+          description: Confirmed workspace ID; requests are rejected if it is no longer active
+          schema: { type: string, maxLength: 255 }
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque workspace-bound cursor returned in the X-Next-Cursor response header
+          schema: { type: string, maxLength: 2048 }
+      responses:
+        "200":
+          description: Pending ignored events and completed Paddle recovery outcomes
+          headers:
+            X-Next-Cursor:
+              description: Opaque cursor for the next page; omitted when there are no more records
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/PaddleRecoveryHistoryEntry" }
+        "403": { description: An active workspace administrator is required }
+  /billing/paddle/ignored-events/{eventId}/recover:
+    post:
+      operationId: recoverPaddleIgnoredEvent
+      tags: [admin]
+      summary: Reprocess one eligible Paddle billing event
+      parameters:
+        - name: eventId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 255 }
+      responses:
+        "200":
+          description: Event recovery result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/RecoverPaddleIgnoredEventResponse" }
+        "403": { description: An active workspace administrator is required }
+        "404": { description: Eligible event not found in this workspace }
+        "409": { description: Event is no longer eligible or its Paddle price is not configured }
+  /auth/session:
+    get:
+      operationId: getAuthSession
+      tags: [auth]
+      summary: Get the current Vendors Eye session
+      responses:
+        "200":
+          description: Authenticated session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthSession"
+        "401":
+          description: No active session
+        "403":
+          description: Account is not authorized for Vendors Eye
+    delete:
+      operationId: deleteAuthSession
+      tags: [auth]
+      summary: Clear legacy and active-workspace session cookies
+      responses:
+        "204":
+          description: Session cleared
+  /auth/password/sign-up:
+    post:
+      operationId: signUpWithPassword
+      tags: [auth]
+      summary: Create a password account and send an email verification link
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PasswordSignUpInput" }
+      responses:
+        "202":
+          description: Verification instructions sent when the address can be registered
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthActionResponse" }
+        "400": { description: Invalid email address or password }
+        "429": { description: Too many account requests }
+        "503": { description: Email delivery is temporarily unavailable }
+  /auth/password/sign-in:
+    post:
+      operationId: signInWithPassword
+      tags: [auth]
+      summary: Sign in with a verified email address and password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PasswordSignInInput" }
+      responses:
+        "200":
+          description: Authenticated session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthSession" }
+        "400": { description: Invalid input }
+        "401": { description: Email or password is incorrect or email is unverified }
+        "429": { description: Too many sign-in attempts }
+  /auth/password/verify-email:
+    post:
+      operationId: verifyPasswordEmail
+      tags: [auth]
+      summary: Verify an email address and establish a session
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AuthEmailTokenInput" }
+      responses:
+        "200":
+          description: Verified email and authenticated session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthSession" }
+        "400": { description: Verification link is invalid or expired }
+  /auth/password/forgot:
+    post:
+      operationId: requestPasswordReset
+      tags: [auth]
+      summary: Send a password reset link when an account matches
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PasswordResetRequestInput" }
+      responses:
+        "200":
+          description: Generic response that does not reveal whether an account exists
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthActionResponse" }
+        "400": { description: Invalid email address }
+        "429": { description: Too many reset requests }
+  /auth/password/reset:
+    post:
+      operationId: resetPassword
+      tags: [auth]
+      summary: Set a new password using a one-time reset link
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PasswordResetInput" }
+      responses:
+        "200":
+          description: Password changed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AuthActionResponse" }
+        "400": { description: Reset link is invalid or expired }
+  /workspaces:
+    get:
+      operationId: listMyWorkspaces
+      tags: [workspaces]
+      summary: List workspaces the signed-in identity belongs to
+      responses:
+        "200":
+          description: Active workspace memberships
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/WorkspaceMembership" }
+        "401": { description: Authentication is required }
+    post:
+      operationId: createWorkspace
+      tags: [workspaces]
+      summary: Create a workspace and become its first administrator
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WorkspaceInput" }
+      responses:
+        "201":
+          description: Created workspace membership
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceMembership" }
+        "401": { description: A Clerk identity is required }
+  /workspaces/select:
+    post:
+      operationId: selectActiveWorkspace
+      tags: [workspaces]
+      summary: Select an active workspace for this browser
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ActiveWorkspaceInput" }
+      responses:
+        "200":
+          description: Active workspace selected
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceSelection" }
+        "403": { description: Active membership is required }
+  /workspaces/{workspaceId}/invitations:
+    get:
+      operationId: listWorkspaceInvitations
+      tags: [workspaces]
+      summary: List pending invitations for a workspace
+      parameters:
+        - name: workspaceId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: Pending invitations that have not expired
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/WorkspaceInvitation" }
+        "403": { description: Administrator access to the same workspace is required }
+    post:
+      operationId: inviteWorkspaceMember
+      tags: [workspaces]
+      summary: Invite a verified-email identity to this workspace
+      parameters:
+        - name: workspaceId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WorkspaceInvitationInput" }
+      responses:
+        "201":
+          description: Invitation created and email submitted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceInvitation" }
+        "409":
+          description: A live invitation already exists, or the expired invitation selected for replacement is no longer available
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: { type: string }
+                  existingInvitationId: { type: string }
+                  expiresAt: { type: string, format: date-time }
+        "503":
+          description: Invitation email delivery failed or its outcome is unknown
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/WorkspaceInvitationDeliveryRejected"
+                  - $ref: "#/components/schemas/WorkspaceInvitationDeliveryRejectedCleanupFailed"
+                  - $ref: "#/components/schemas/WorkspaceInvitationDeliveryUnknown"
+        "403": { description: Administrator access is required }
+  /workspace-access-requests:
+    get:
+      operationId: getMyWorkspaceAccessRequest
+      tags: [workspaces]
+      summary: Get the signed-in member's request for their last selected workspace
+      responses:
+        "200":
+          description: Current workspace access request, if one exists
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MyWorkspaceAccessRequest" }
+        "401": { description: A signed-in Clerk identity is required }
+    post:
+      operationId: submitWorkspaceAccessRequest
+      tags: [workspaces]
+      summary: Request access to the previously selected workspace
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WorkspaceAccessRequestInput" }
+      responses:
+        "200":
+          description: Saved access request
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MyWorkspaceAccessRequest" }
+        "400": { description: The email address is not verified on this identity }
+        "401": { description: A signed-in Clerk identity is required }
+        "403": { description: This request origin is not authorized }
+        "409": { description: Active workspace membership exists or no previous workspace is available }
+  /workspaces/{workspaceId}/access-requests:
+    get:
+      operationId: listWorkspaceAccessRequests
+      tags: [workspaces]
+      summary: List access requests for an administrator's workspace
+      parameters:
+        - name: workspaceId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: Access requests scoped to this workspace
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/WorkspaceAccessRequestAdminView" }
+        "401": { description: A signed-in Clerk identity is required }
+        "403": { description: Administrator access to the same workspace is required }
+  /workspaces/{workspaceId}/my-email-verification:
+    get:
+      operationId: getMyWorkspaceEmailVerification
+      tags: [workspaces]
+      summary: Check the signed-in administrator's own email verification status
+      parameters:
+        - name: workspaceId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: Whether the signed-in administrator has a verified email address
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MyWorkspaceEmailVerification" }
+        "401": { description: A signed-in Clerk identity is required }
+        "403": { description: Administrator access to the same workspace is required }
+        "503": { description: Identity verification service is temporarily unavailable }
+  /workspaces/{workspaceId}/access-requests/{requestId}/invited:
+    post:
+      operationId: markWorkspaceAccessRequestInvited
+      tags: [workspaces]
+      summary: Mark a request reviewed after a matching invitation is sent
+      parameters:
+        - name: workspaceId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1 }
+        - name: requestId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WorkspaceAccessRequestInvitationInput" }
+      responses:
+        "200":
+          description: Request marked as invited
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceAccessRequest" }
+        "403": { description: Administrator access to the same workspace is required }
+        "404": { description: Request or matching invitation was not found }
+        "409": { description: Request or invitation is no longer eligible }
+  /workspaces/{workspaceId}/access-requests/{requestId}/alert/retry:
+    post:
+      operationId: restartWorkspaceAccessRequestAlert
+      tags: [workspaces]
+      summary: Restart an exhausted access-request alert
+      parameters:
+        - name: workspaceId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1 }
+        - name: requestId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: Exhausted alert restarted
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceAccessRequestAlertRetryResponse" }
+        "401": { description: A signed-in Clerk identity is required }
+        "403": { description: Administrator access to the same workspace is required }
+        "409": { description: No exhausted access alert is available to restart }
+  /workspaces/{workspaceId}/invitations/history:
+    get:
+      operationId: listWorkspaceInvitationHistory
+      tags: [workspaces]
+      summary: List accepted, revoked, and expired invitation history for a workspace
+      parameters:
+        - name: workspaceId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1 }
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque cursor returned by the previous page
+          schema: { type: string, minLength: 1, maxLength: 2048 }
+      responses:
+        "200":
+          description: Up to 50 accepted, revoked, or expired invitations, newest first
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkspaceInvitationHistoryPage"
+        "401": { description: A signed-in Clerk identity is required }
+        "403": { description: Administrator access to the same workspace is required }
+        "400": { description: Invalid invitation-history cursor }
+  /workspaces/{workspaceId}/invitations/{invitationId}:
+    delete:
+      operationId: revokeWorkspaceInvitation
+      tags: [workspaces]
+      summary: Revoke an unaccepted invitation
+      parameters:
+        - name: workspaceId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1 }
+        - name: invitationId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1 }
+      responses:
+        "204": { description: Invitation revoked }
+        "403": { description: Administrator access to the same workspace is required }
+        "409": { description: "Invitation is accepted, revoked, expired, or otherwise unavailable" }
+  /workspace-invitations/accept:
+    post:
+      operationId: acceptWorkspaceInvitation
+      tags: [workspaces]
+      summary: Accept an invitation using a matching verified Clerk email
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WorkspaceInvitationAcceptInput" }
+      responses:
+        "200":
+          description: Joined the invited workspace
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceMembership" }
+        "403":
+          description: The invited email exists on this identity but is not verified
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceInvitationAcceptError" }
+        "409":
+          description: The invitation is unavailable, belongs to another identity, or cannot change existing membership
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkspaceInvitationAcceptError" }
+  /healthz:
+    get:
+      operationId: healthCheck
+      tags: [health]
+      summary: Health check
+      description: Returns API and supervised background-worker readiness
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+        "503":
+          description: The background worker is starting, unavailable, or overdue
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+  /dashboard:
+    get:
+      operationId: getDashboard
+      tags: [dashboard]
+      summary: Get dashboard summary
+      responses:
+        "200":
+          description: Dashboard summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DashboardSummary"
+  /incidents:
+    get:
+      operationId: listProviderIncidents
+      tags: [vendors]
+      summary: List provider availability incidents and planned maintenance
+      description: Returns provider status-feed records separately from policy and product changes, with source evidence and normalized incident updates.
+      responses:
+        "200":
+          description: Provider availability incidents
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/ProviderStatusIncident" }
+  /vendors:
+    get:
+      operationId: listVendors
+      tags: [vendors]
+      summary: List curated AI vendors
+      responses:
+        "200":
+          description: Curated vendors
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Vendor"
+  /workspace/provider-watch-limit:
+    get:
+      operationId: getProviderWatchLimit
+      tags: [workspace]
+      summary: Get the active workspace provider watch limit
+      description: Returns the effective provider limit and current scan coverage for the active workspace.
+      responses:
+        "200":
+          description: Current provider watch limit
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderWatchLimit"
+    patch:
+      operationId: updateProviderScanCoverage
+      tags: [workspace]
+      summary: Choose providers included in scans
+      description: Saves the active workspace administrator's provider selection for scans.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProviderScanCoverageSelection"
+      responses:
+        "200":
+          description: Updated provider scan coverage
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderWatchLimit"
+  /services:
+    get:
+      operationId: listServices
+      tags: [services]
+      summary: List workspace services and dependencies
+      responses:
+        "200":
+          description: Workspace services
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Service" }
+    post:
+      operationId: createService
+      tags: [services]
+      summary: Create a workspace service
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ServiceInput" }
+      responses:
+        "201":
+          description: Created service
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Service" }
+        "409": { description: Service name already exists }
+  /services/{serviceId}:
+    put:
+      operationId: updateService
+      tags: [services]
+      summary: Replace a workspace service and its vendor dependencies
+      parameters:
+        - name: serviceId
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ServiceInput" }
+      responses:
+        "200":
+          description: Updated service
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Service" }
+        "404": { description: Service not found }
+        "409": { description: Service name already exists }
+  /workspace/assignable-members:
+    get:
+      operationId: listAssignableMembers
+      tags: [services]
+      summary: List active workspace members available for assignment
+      responses:
+        "200":
+          description: Active workspace members
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AssignableMember" }
+  /sources:
+    get:
+      operationId: listSources
+      tags: [sources]
+      summary: List configured provider sources
+      responses:
+        "200":
+          description: Configured provider sources
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/VendorSource"
+  /vendors/{vendorId}/monitoring:
+    patch:
+      operationId: updateVendorMonitoring
+      tags: [vendors]
+      summary: Turn vendor monitoring on or off
+      parameters:
+        - name: vendorId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VendorMonitoringUpdate"
+      responses:
+        "200":
+          description: Updated vendor
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Vendor"
+        "404":
+          description: Vendor not found
+  /lifecycle-reviews:
+    get:
+      operationId: listModelLifecycleReviews
+      tags: [changes]
+      summary: List model lifecycle deadlines linked to workspace services
+      responses:
+        "200":
+          description: Upcoming model deadlines for exact model IDs mapped to monitored services
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ModelLifecycleReview"
+    put:
+      operationId: saveModelLifecycleReview
+      tags: [changes]
+      summary: Assign an owner and next step to a model lifecycle deadline
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ModelLifecycleReviewInput"
+      responses:
+        "200":
+          description: Saved model lifecycle review plan
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ModelLifecycleReview"
+        "400": { description: "Invalid owner, plan, or version" }
+        "404": { description: No matching active model mapping was found }
+        "409": { description: The lifecycle review was changed by another member }
+  /changes:
+    get:
+      operationId: listChanges
+      tags: [changes]
+      summary: List detected provider changes
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [all, needs_review, resolved]
+            default: all
+        - name: severity
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [all, critical, high, medium, low]
+            default: all
+        - name: modelId
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: changeType
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [all, provider_changes, security_advisory]
+            default: all
+      responses:
+        "200":
+          description: Detected changes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ChangeSummary"
+  /changes/{changeId}:
+    get:
+      operationId: getChange
+      tags: [changes]
+      summary: Get a detected change
+      parameters:
+        - name: changeId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Detected change detail
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChangeDetail"
+        "404":
+          description: Change not found
+  /changes/{changeId}/impact:
+    get:
+      operationId: getChangeImpact
+      tags: [changes]
+      summary: Get the dependency-based decision for a change
+      parameters:
+        - name: changeId
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Change impact decision and candidate services
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeImpact" }
+        "404": { description: Change not found }
+    put:
+      operationId: saveChangeImpact
+      tags: [changes]
+      summary: Replace the impact decision for a change
+      parameters:
+        - name: changeId
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ChangeImpactInput" }
+      responses:
+        "200":
+          description: Saved change impact decision
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeImpact" }
+        "400": { description: Invalid selections or decision details }
+        "404": { description: Change not found }
+  /changes/{changeId}/impact/history:
+    get:
+      operationId: getChangeImpactHistory
+      tags: [changes]
+      summary: Get the decision history for a change
+      parameters:
+        - name: changeId
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+        - name: cursor
+          in: query
+          required: false
+          description: Continue after this revision and history row ID.
+          schema:
+            type: string
+            pattern: '^[1-9][0-9]*:[1-9][0-9]*$'
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+      responses:
+        "200":
+          description: A page of append-only change impact history, newest revisions first
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChangeImpactHistoryPage" }
+        "400": { description: Invalid pagination parameters }
+        "404": { description: Change not found }
+  /changes/{changeId}/impact/history.csv:
+    get:
+      operationId: exportChangeImpactHistory
+      tags: [changes]
+      summary: Download the decision history for a change as CSV
+      parameters:
+        - name: changeId
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Complete change impact history as a CSV attachment
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+          content:
+            text/csv:
+              schema: { type: string }
+        "404": { description: Change not found }
+  /changes/{changeId}/advisory/revisions.csv:
+    get:
+      operationId: exportAdvisoryRevisions
+      tags: [changes]
+      summary: Download captured security advisory revisions as CSV
+      parameters:
+        - name: changeId
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Captured revision dates, titles, and source URLs as a CSV attachment
+          headers:
+            Content-Disposition:
+              schema: { type: string }
+          content:
+            text/csv:
+              schema: { type: string }
+        "404": { description: Security advisory not found }
+  /changes/{changeId}/review:
+    patch:
+      operationId: reviewChange
+      tags: [changes]
+      summary: Record a review decision
+      parameters:
+        - name: changeId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChangeReviewInput"
+      responses:
+        "200":
+          description: Reviewed change
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChangeDetail"
+        "404":
+          description: Change not found
+  /changes/{changeId}/analyze:
+    post:
+      operationId: analyzeChange
+      tags: [changes]
+      summary: Analyze a detected provider change
+      description: Generate an evidence-backed operational assessment. The result is not legal advice.
+      parameters:
+        - name: changeId
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Analyzed change
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChangeDetail"
+        "404":
+          description: Change not found
+        "409":
+          description: Another analysis attempt is already running for this change
+        "502":
+          description: Analysis provider failed; retry is safe
+  /profile:
+    get:
+      operationId: getExposureProfile
+      tags: [profile]
+      summary: Get workspace exposure profile
+      responses:
+        "200":
+          description: Exposure profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExposureProfile"
+    patch:
+      operationId: updateExposureProfile
+      tags: [profile]
+      summary: Update workspace exposure profile
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExposureProfileInput"
+      responses:
+        "200":
+          description: Updated exposure profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExposureProfile"
+  /profile/import-legacy:
+    post:
+      operationId: importLegacyExposureProfile
+      tags: [profile]
+      summary: Copy the signed-in user's saved default-workspace profile
+      description: Copies, but does not delete, a completed personal profile into the shared default workspace profile. Other workspaces cannot import legacy personal data.
+      responses:
+        "200":
+          description: Imported workspace exposure profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExposureProfile"
+        "404":
+          description: No completed personal profile is available to import
+        "409":
+          description: The shared workspace profile is already configured
+  /notifications:
+    get:
+      operationId: getNotificationCenter
+      tags: [notifications]
+      summary: Get notification preferences, digest summary, and delivery history
+      responses:
+        "200":
+          description: Notification center
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationCenter"
+        "409": { description: "Configure a workspace notification email before using notifications" }
+  /notifications/inbox:
+    get:
+      operationId: getNotificationInbox
+      tags: [notifications]
+      summary: Get the active workspace inbox and current product announcements
+      responses:
+        "200":
+          description: Workspace inbox and product announcements
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationInbox"
+  /notifications/inbox/state:
+    post:
+      operationId: updateNotificationInboxState
+      tags: [notifications]
+      summary: Mark a workspace inbox item read or dismiss it
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NotificationInboxStateInput"
+      responses:
+        "200":
+          description: Updated inbox item state
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationInboxState"
+        "404": { description: Active workspace inbox item not found }
+        "409": { description: Active workspace changed before the inbox action completed }
+  /notifications/announcements/{announcementId}/dismiss:
+    post:
+      operationId: dismissProductAnnouncement
+      tags: [notifications]
+      summary: Dismiss one product announcement for the signed-in user
+      parameters:
+        - name: announcementId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 120 }
+      responses:
+        "200":
+          description: Product announcement dismissed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DismissProductAnnouncementResponse"
+        "404": { description: Product announcement not found }
+  /notifications/preferences:
+    patch:
+      operationId: updateNotificationPreferences
+      tags: [notifications]
+      summary: Update workspace notification preferences
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/NotificationPreferencesInput"
+      responses:
+        "200":
+          description: Updated notification preferences
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationPreferences"
+        "403": { description: Workspace administrator access is required }
+  /notifications/test/send:
+    post:
+      operationId: sendNotificationTestEmail
+      tags: [notifications]
+      summary: Send a test email to the saved notification recipient
+      responses:
+        "200":
+          description: Recorded notification test delivery
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationTestSendResult"
+        "409": { description: "Configure a workspace notification email before using notifications" }
+  /notifications/digest/send:
+    post:
+      operationId: sendWeeklyDigest
+      tags: [notifications]
+      summary: Send the current weekly digest
+      responses:
+        "200":
+          description: Recorded weekly digest delivery
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WeeklyDigestSendResult"
+        "409":
+          description: Weekly digest delivery is disabled
+  /integrations/slack:
+    get:
+      operationId: getSlackIntegrationStatus
+      tags: [slack]
+      summary: View Slack connection and recent delivery status for the active workspace
+      responses:
+        "200":
+          description: Workspace Slack status without credentials
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SlackIntegrationStatus" }
+    delete:
+      operationId: disconnectSlack
+      tags: [slack]
+      summary: Disconnect Slack for the active workspace (admin only)
+      responses:
+        "200":
+          description: Disconnected workspace Slack status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SlackIntegrationStatus" }
+  /integrations/slack/deliveries:
+    get:
+      operationId: listSlackDeliveryHistory
+      tags: [slack]
+      summary: List older Slack delivery history for the active workspace (admin only)
+      parameters:
+        - name: cursor
+          in: query
+          required: true
+          description: Opaque cursor returned by the previous page or Slack status
+          schema: { type: string, minLength: 1, maxLength: 2048 }
+      responses:
+        "200":
+          description: Up to 20 older Slack deliveries, newest first
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SlackDeliveryHistoryPage" }
+        "400": { description: Invalid delivery-history cursor }
+        "403": { description: Administrator access is required }
+  /integrations/slack/deliveries/{id}/retry:
+    post:
+      operationId: retrySlackTestDelivery
+      tags: [slack]
+      summary: Retry a confirmed failed Slack test delivery (admin only)
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Updated Slack test delivery status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SlackDelivery" }
+        "400": { description: Invalid Slack delivery id }
+        "403": { description: Administrator access is required }
+        "404": { description: Slack delivery not found }
+        "409": { description: Delivery is not a retryable confirmed test failure }
+  /integrations/slack/updates:
+    get:
+      operationId: getSlackIntegrationUpdates
+      tags: [slack]
+      summary: Check whether Slack settings changed for the active workspace
+      responses:
+        "200":
+          description: Workspace-scoped Slack update timestamp
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SlackIntegrationUpdateSignal" }
+  /integrations/slack/oauth/start:
+    post:
+      operationId: startSlackOAuth
+      tags: [slack]
+      summary: Begin admin-only per-workspace Slack OAuth installation
+      responses:
+        "200":
+          description: Slack authorization URL
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [authorizationUrl]
+                properties:
+                  authorizationUrl: { type: string, format: uri }
+  /integrations/slack/oauth/callback:
+    get:
+      operationId: completeSlackOAuth
+      tags: [slack]
+      summary: Slack OAuth browser callback; validates session, actor and one-use state
+      parameters:
+        - in: query
+          name: state
+          schema: { type: string }
+        - in: query
+          name: code
+          schema: { type: string }
+      responses:
+        "302": { description: Redirect to integration settings }
+  /integrations/slack/channels:
+    get:
+      operationId: listSlackChannels
+      tags: [slack]
+      summary: List accessible channels for the workspace Slack bot (admin only)
+      responses:
+        "200":
+          description: Slack channels
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [channels]
+                properties:
+                  channels:
+                    type: array
+                    items: { $ref: "#/components/schemas/SlackChannel" }
+  /integrations/slack/settings:
+    patch:
+      operationId: updateSlackSettings
+      tags: [slack]
+      summary: Save workspace Slack channel and independent severity/digest routing (admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SlackSettingsInput" }
+      responses:
+        "200":
+          description: Updated Slack status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SlackIntegrationStatus" }
+  /integrations/slack/test:
+    post:
+      operationId: sendSlackTest
+      tags: [slack]
+      summary: Send a test message to the selected channel (admin only)
+      responses:
+        "200":
+          description: Slack test delivery status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SlackDelivery" }
+  /integrations/slack/digest/send:
+    post:
+      operationId: sendSlackDigest
+      tags: [slack]
+      summary: Send the current Slack digest now (admin only)
+      responses:
+        "200":
+          description: Slack digest delivery status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SlackDelivery" }
+  /feedback:
+    post:
+      operationId: createFeedback
+      tags: [feedback]
+      summary: Submit product feedback
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FeedbackInput"
+      responses:
+        "201":
+          description: Recorded feedback
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeedbackSubmission"
+  /enterprise-inquiries:
+    post:
+      operationId: submitEnterpriseInquiry
+      tags: [contact]
+      summary: Submit an enterprise plan inquiry
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EnterpriseInquiryInput"
+      responses:
+        "202":
+          description: Inquiry accepted for follow-up
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EnterpriseInquiryAccepted"
+        "400": { description: Invalid inquiry details }
+        "429": { description: Too many inquiries from this client }
+        "502": { description: Inquiry email could not be delivered }
+  /contact-messages:
+    post:
+      operationId: submitContactMessage
+      tags: [contact]
+      summary: Send a public contact message to the Vendors Eye operator
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ContactMessageInput"
+      responses:
+        "202":
+          description: Message accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContactMessageAccepted"
+        "400": { description: Invalid contact message }
+        "429": { description: Too many messages from this sender }
+        "502": { description: Message email could not be delivered }
+  /admin/overview:
+    get:
+      operationId: getAdminOverview
+      tags: [admin]
+      responses:
+        "200":
+          description: Workspace operational summary
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminOverview" }
+  /platform/overview:
+    get:
+      operationId: getPlatformOverview
+      tags: [platform-admin]
+      summary: Get aggregate Vendors Eye platform analytics
+      description: Returns aggregate counts only; customer workspace records and personal details are not included.
+      responses:
+        "200":
+          description: Aggregate platform analytics for the last 30 days and current subscription states
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlatformOverview" }
+        "401": { description: Authentication is required }
+        "403": { description: Platform operator access is required }
+  /platform/users:
+    get:
+      operationId: listPlatformUsers
+      tags: [platform-admin]
+      summary: Search customer accounts and their workspace access
+      parameters:
+        - name: q
+          in: query
+          required: false
+          schema: { type: string, maxLength: 120, default: "" }
+        - name: page
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        "200":
+          description: Customer accounts and memberships from stored identity records
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlatformUserPage" }
+        "400": { description: Invalid search or pagination parameters }
+        "401": { description: Authentication is required }
+        "403": { description: Platform operator access is required }
+  /platform/users/{userId}/access:
+    patch:
+      operationId: updatePlatformUserAccess
+      tags: [platform-admin]
+      summary: Suspend or restore a customer account
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 255 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlatformUserAccessUpdate" }
+      responses:
+        "200":
+          description: Updated account access status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlatformUserAccess" }
+        "400": { description: Invalid action or reason }
+        "401": { description: Authentication is required }
+        "403": { description: Platform operator access is required }
+        "404": { description: Customer account not found }
+        "409": { description: Account is already in the requested state or is a platform operator }
+  /platform/workspaces:
+    get:
+      operationId: listPlatformWorkspaces
+      tags: [platform-admin]
+      summary: Search customer workspaces and their billing state
+      parameters:
+        - name: q
+          in: query
+          required: false
+          schema: { type: string, maxLength: 120, default: "" }
+        - name: page
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, default: 1 }
+        - name: pageSize
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        "200":
+          description: Customer workspace records, ownership, onboarding, and local billing records
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlatformWorkspacePage" }
+        "400": { description: Invalid search or pagination parameters }
+        "401": { description: Authentication is required }
+        "403": { description: Platform operator access is required }
+  /platform/announcements:
+    get:
+      operationId: listPlatformAnnouncements
+      tags: [platform-admin]
+      summary: List all product announcements for editing
+      responses:
+        "200":
+          description: Draft, published, and archived product announcements
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/PlatformAnnouncement" }
+        "401": { description: Authentication is required }
+        "403": { description: Platform operator access is required }
+    post:
+      operationId: createPlatformAnnouncement
+      tags: [platform-admin]
+      summary: Create a product announcement draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlatformAnnouncementInput" }
+      responses:
+        "201":
+          description: Created announcement draft
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlatformAnnouncement" }
+        "400": { description: Invalid announcement details }
+        "401": { description: Authentication is required }
+        "403": { description: Platform operator access is required }
+  /platform/announcements/{announcementId}:
+    patch:
+      operationId: updatePlatformAnnouncement
+      tags: [platform-admin]
+      summary: Edit, publish, or archive a product announcement
+      parameters:
+        - name: announcementId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 120 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlatformAnnouncementUpdate" }
+      responses:
+        "200":
+          description: Updated product announcement
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlatformAnnouncement" }
+        "400": { description: Invalid update or state transition }
+        "401": { description: Authentication is required }
+        "403": { description: Platform operator access is required }
+        "404": { description: Announcement not found }
+  /platform/providers:
+    get:
+      operationId: listPlatformProviders
+      tags: [platform-admin]
+      summary: List the global provider source catalog
+      description: Returns the source catalog controlled by Vendors Eye operators. Workspace-level provider selections remain separate.
+      responses:
+        "200":
+          description: Globally available provider sources
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/PlatformSource" }
+        "401": { description: Authentication is required }
+        "403": { description: Platform operator access is required }
+  /platform/source-health:
+    get:
+      operationId: getPlatformSourceHealth
+      tags: [platform-admin]
+      summary: Review collection health across customer workspaces
+      description: Returns real workspace source status and recent scan history. The internal default workspace is excluded. Each workspace includes at most five recent scans.
+      responses:
+        "200":
+          description: Customer workspace collection and source freshness health
+          headers:
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlatformSourceHealth" }
+        "401": { description: Authentication is required }
+        "403": { description: Platform operator access is required }
+  /platform/sources/{sourceId}:
+    patch:
+      operationId: updatePlatformSource
+      tags: [platform-admin]
+      summary: Enable or disable a provider source globally
+      parameters:
+        - name: sourceId
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlatformSourceUpdate" }
+      responses:
+        "200":
+          description: Updated global source availability
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlatformSource" }
+        "401": { description: Authentication is required }
+        "403": { description: Platform operator access is required }
+        "404": { description: Global source not found }
+  /platform/audit:
+    get:
+      operationId: listPlatformAudit
+      tags: [platform-admin]
+      summary: List platform-wide operator actions
+      description: Returns platform operations events only; customer workspace audit entries are excluded.
+      responses:
+        "200":
+          description: Platform operator audit events
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AdminAuditLog" }
+        "401": { description: Authentication is required }
+        "403": { description: Platform operator access is required }
+  /platform/feedback:
+    get:
+      operationId: listPlatformFeedback
+      tags: [platform-admin]
+      summary: List customer feedback for Vendors Eye operators
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [all, new, reviewing, planned, closed]
+            default: all
+        - name: category
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [all, general, usability, data_quality, bug, feature_request]
+            default: all
+        - name: rating
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [all, unrated, "1", "2", "3", "4", "5"]
+            default: all
+        - name: contextPath
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [all, /app, /app/changes, /app/vendors, /app/settings, /app/onboarding, /app/other]
+            default: all
+      responses:
+        "200":
+          description: Feedback across customer workspaces
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/PlatformFeedbackSubmission" }
+        "401": { description: Authentication is required }
+        "403": { description: Platform operator access is required }
+  /platform/feedback/{feedbackId}:
+    patch:
+      operationId: updatePlatformFeedback
+      tags: [platform-admin]
+      summary: Update an operator's customer feedback review
+      parameters:
+        - name: feedbackId
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PlatformFeedbackUpdate" }
+      responses:
+        "200":
+          description: Updated customer feedback review
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PlatformFeedbackSubmission" }
+        "401": { description: Authentication is required }
+        "403": { description: Platform operator access is required }
+        "404": { description: Feedback not found }
+  /platform/ai/settings:
+    get:
+      operationId: getPlatformAiProviderSettings
+      tags: [platform-admin]
+      summary: Get Vendors Eye's global AI provider routing
+      description: Returns the platform-wide analysis provider selection and server-verified availability. Workspace members and administrators cannot access this setting.
+      responses:
+        "200":
+          description: Global AI routing and provider availability
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiProviderSettings" }
+        "401": { description: Authentication is required }
+        "403": { description: Platform operator access is required }
+    patch:
+      operationId: updatePlatformAiProviderSettings
+      tags: [platform-admin]
+      summary: Update Vendors Eye's global AI provider routing
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AiProviderSettingsInput" }
+      responses:
+        "200":
+          description: Updated global AI routing and provider availability
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AiProviderSettings" }
+        "400": { description: Invalid AI routing selection }
+        "401": { description: Authentication is required }
+        "403": { description: Platform operator access is required }
+        "409": { description: A selected AI provider is not connected }
+  /admin/settings:
+    get:
+      operationId: getAdminSettings
+      tags: [admin]
+      summary: Get shared admin display settings
+      responses:
+        "200":
+          description: Shared workspace admin settings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminSettings" }
+    patch:
+      operationId: updateAdminSettings
+      tags: [admin]
+      summary: Update shared admin display settings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminSettingsInput" }
+      responses:
+        "200":
+          description: Updated shared workspace admin settings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminSettings" }
+        "400": { description: Invalid timezone }
+  /admin/members:
+    get:
+      operationId: listAdminMembers
+      tags: [admin]
+      responses:
+        "200":
+          description: Workspace members
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AdminMember" }
+  /admin/members/{userId}:
+    patch:
+      operationId: updateAdminMember
+      tags: [admin]
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          schema: { type: string, minLength: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminMemberUpdate" }
+      responses:
+        "200":
+          description: Updated member
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminMember" }
+  /admin/providers:
+    get:
+      operationId: listAdminProviders
+      tags: [admin]
+      responses:
+        "200":
+          description: Curated providers and sources
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AdminProvider" }
+  /admin/vendors/{vendorId}:
+    patch:
+      operationId: updateAdminVendor
+      tags: [admin]
+      parameters:
+        - name: vendorId
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminVendorUpdate" }
+      responses:
+        "200":
+          description: Updated curated provider
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Vendor" }
+  /admin/sources/{sourceId}/retry:
+    post:
+      operationId: retryAdminSource
+      tags: [admin]
+      summary: Retry one enabled source
+      parameters:
+        - name: sourceId
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminConfirmedAction" }
+      responses:
+        "200":
+          description: Refreshed source health state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminSource" }
+        "404": { description: Source not found }
+        "409": { description: Source is disabled }
+  /admin/scans:
+    post:
+      operationId: createAdminScan
+      tags: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminConfirmedAction" }
+      responses:
+        "200":
+          description: Completed scan
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AdminScanRun" }
+        "409": { description: A scan is already running }
+  /admin/notifications:
+    get:
+      operationId: getAdminNotifications
+      tags: [admin]
+      parameters:
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [all, accepted, failed, needs_repair, quarantined]
+            default: all
+      responses:
+        "200":
+          description: Notification configuration and deliveries
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationCenter" }
+        "409": { description: "Configure a workspace notification email before using notifications" }
+  /admin/notifications/backfill/audit:
+    get:
+      operationId: getAdminNotificationBackfillAudit
+      tags: [admin]
+      summary: Audit legacy failed notification relationships without changing records
+      responses:
+        "200":
+          description: Legacy notification relationship audit
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationBackfillAudit" }
+  /admin/notifications/accepted-history-repairs:
+    get:
+      operationId: getAdminAcceptedAlertHistoryRepairs
+      tags: [admin]
+      summary: List accepted urgent alerts requiring manual history repair
+      responses:
+        "200":
+          description: Accepted urgent alert history repairs requiring operator intervention
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AcceptedAlertHistoryRepairs" }
+  /admin/notifications/accepted-history-repairs/{recoveryId}/retry:
+    post:
+      operationId: retryAdminAcceptedAlertHistoryRepair
+      tags: [admin]
+      summary: Restore accepted urgent alert history without sending the alert again
+      parameters:
+        - name: recoveryId
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminConfirmedAction" }
+      responses:
+        "200":
+          description: Accepted urgent alert history was restored
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AcceptedAlertHistoryRepairResult" }
+        "404": { description: Accepted alert repair record not found }
+        "409": { description: Record is not an accepted alert requiring manual repair }
+        "500": { description: Accepted alert history repair could not be completed }
+  /admin/notifications/backfill:
+    post:
+      operationId: backfillAdminNotifications
+      tags: [admin]
+      summary: Quarantine unsafe legacy notification relationships without sending messages
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BackfillAdminNotificationsInput" }
+      responses:
+        "200":
+          description: Legacy notification backfill result
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationBackfillResult" }
+        "409":
+          description: The active workspace changed after the preview was confirmed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: { type: string }
+        "500":
+          description: The backfill transaction failed and was rolled back
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationBackfillFailure" }
+  /admin/notifications/digest/send:
+    post:
+      operationId: sendAdminWeeklyDigest
+      tags: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminConfirmedAction" }
+      responses:
+        "200":
+          description: Digest delivery
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WeeklyDigestSendResult" }
+  /admin/notifications/retry:
+    post:
+      operationId: retryAdminNotifications
+      tags: [admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminConfirmedAction" }
+      responses:
+        "200":
+          description: Retried and skipped delivery counts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [retried, skipped]
+                properties:
+                  retried: { type: integer }
+                  skipped: { type: integer }
+  /admin/notifications/{deliveryId}:
+    patch:
+      operationId: updateAdminNotification
+      tags: [admin]
+      summary: Repair or quarantine a notification delivery
+      parameters:
+        - name: deliveryId
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminNotificationUpdate" }
+      responses:
+        "200":
+          description: Updated notification delivery
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationDelivery" }
+        "404": { description: Notification delivery not found }
+        "409": { description: Notification relationship cannot be repaired safely }
+  /admin/notifications/{deliveryId}/retry:
+    post:
+      operationId: retryAdminNotification
+      tags: [admin]
+      summary: Retry one repaired notification delivery
+      parameters:
+        - name: deliveryId
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AdminConfirmedAction" }
+      responses:
+        "200":
+          description: Retry result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [retried, skipped]
+                properties:
+                  retried: { type: integer }
+                  skipped: { type: integer }
+        "404": { description: Notification delivery not found }
+        "409": { description: Notification delivery is not ready to retry }
+  /admin/audit:
+    get:
+      operationId: listAdminAudit
+      tags: [admin]
+      responses:
+        "200":
+          description: Recent administrative audit records
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/AdminAuditLog" }
+components:
+  schemas:
+    PaddleCheckoutConfig:
+      type: object
+      required: [enabled, environment, clientToken]
+      properties:
+        enabled: { type: boolean }
+        environment: { type: ["string", "null"], enum: [sandbox, production, null] }
+        clientToken: { type: ["string", "null"] }
+    PaddleCheckoutInput:
+      type: object
+      required: [plan, cadence]
+      properties:
+        plan: { type: string, enum: [pro, team] }
+        cadence: { type: string, enum: [monthly, yearly] }
+    PaddleCheckoutResponse:
+      type: object
+      required: [checkoutUrl]
+      properties:
+        checkoutUrl: { type: string, format: uri }
+    PaddlePortalSessionResponse:
+      type: object
+      required: [portalUrl]
+      properties:
+        portalUrl: { type: string, format: uri }
+    PaddleBillingSummary:
+      type: object
+      required: [workspaceId, billingWorkspaceName, inherited, plan, status, cancelAtPeriodEnd, currentPeriodEndsAt, canceledAt, canManageSubscription, pendingCheckout]
+      properties:
+        workspaceId: { type: string }
+        billingWorkspaceName: { type: string }
+        inherited: { type: boolean }
+        plan: { type: string, enum: [starter, pro, team] }
+        status: { type: ["string", "null"], enum: [active, trialing, past_due, paused, canceled, refunded, null] }
+        cancelAtPeriodEnd: { type: boolean }
+        currentPeriodEndsAt: { type: ["string", "null"], format: date-time }
+        canceledAt: { type: ["string", "null"], format: date-time }
+        canManageSubscription: { type: boolean }
+        pendingCheckout:
+          oneOf:
+            - { $ref: "#/components/schemas/PaddlePendingCheckout" }
+            - { type: "null" }
+    PaddlePendingCheckout:
+      type: object
+      required: [reservationId, plan, cadence, environment]
+      properties:
+        reservationId: { type: string, format: uuid }
+        plan: { type: string, enum: [pro, team] }
+        cadence: { type: string, enum: [monthly, yearly] }
+        environment: { type: string, enum: [sandbox, production] }
+    PaddlePendingCheckoutCancellationInput:
+      type: object
+      required: [reservationId]
+      properties:
+        reservationId: { type: string, format: uuid }
+    PaddlePendingCheckoutCancellationResponse:
+      type: object
+      required: [cancelled]
+      properties:
+        cancelled: { type: boolean, enum: [true] }
+    PaddleCheckoutHistoryEntry:
+      type: object
+      required: [id, transactionId, plan, cadence, environment, outcome, terminalState, createdAt]
+      properties:
+        id: { type: integer }
+        transactionId: { type: string }
+        plan: { type: string, enum: [pro, team] }
+        cadence: { type: string, enum: [monthly, yearly] }
+        environment: { type: string, enum: [sandbox, production] }
+        outcome: { type: string, enum: [canceled, expired, missing_transaction, cleanup_failed, reconciled] }
+        terminalState: { type: ["string", "null"], enum: [canceled, expired, missing_transaction, null] }
+        createdAt: { type: string, format: date-time }
+    SlackChannel:
+      type: object
+      required: [id, name, isPrivate]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        isPrivate: { type: boolean }
+    SlackDelivery:
+      type: object
+      required: [id, type, status, channelId, channelName, attemptCount, failureReason, createdAt]
+      properties:
+        id: { type: integer }
+        type: { type: string, enum: [change_alert, weekly_digest, test] }
+        status: { type: string, enum: [pending, accepted, failed, unknown, cancelled] }
+        channelId: { type: string }
+        channelName: { type: ["string", "null"] }
+        attemptCount: { type: integer }
+        failureReason: { type: ["string", "null"] }
+        createdAt: { type: string, format: date-time }
+    SlackIntegrationStatus:
+      type: object
+      required: [enabled, configured, canManage, status, teamName, channelId, channelName, criticalEnabled, highEnabled, mediumEnabled, lowEnabled, weeklyDigestEnabled, deliveries, deliveriesNextCursor]
+      properties:
+        enabled: { type: boolean }
+        configured: { type: boolean }
+        canManage: { type: boolean }
+        status: { type: string, enum: [connected, disconnected, reauth_required] }
+        teamName: { type: ["string", "null"] }
+        channelId: { type: ["string", "null"] }
+        channelName: { type: ["string", "null"] }
+        criticalEnabled: { type: boolean }
+        highEnabled: { type: boolean }
+        mediumEnabled: { type: boolean }
+        lowEnabled: { type: boolean }
+        weeklyDigestEnabled: { type: boolean }
+        deliveries:
+          type: array
+          items: { $ref: "#/components/schemas/SlackDelivery" }
+        deliveriesNextCursor: { type: ["string", "null"], description: Cursor for the next older delivery page, or null when history is exhausted }
+    SlackDeliveryHistoryPage:
+      type: object
+      required: [deliveries, nextCursor]
+      properties:
+        deliveries:
+          type: array
+          items: { $ref: "#/components/schemas/SlackDelivery" }
+        nextCursor: { type: ["string", "null"], description: Cursor for the next older delivery page, or null when history is exhausted }
+    SlackIntegrationUpdateSignal:
+      type: object
+      required: [updatedAt]
+      properties:
+        updatedAt: { type: ["string", "null"], format: date-time }
+    SlackSettingsInput:
+      type: object
+      required: [channelId, criticalEnabled, highEnabled, mediumEnabled, lowEnabled, weeklyDigestEnabled]
+      properties:
+        channelId: { type: string, minLength: 1, maxLength: 100 }
+        criticalEnabled: { type: boolean }
+        highEnabled: { type: boolean }
+        mediumEnabled: { type: boolean }
+        lowEnabled: { type: boolean }
+        weeklyDigestEnabled: { type: boolean }
+    Service:
+      type: object
+      required: [id, name, description, vendorIds, providerModels, createdAt, updatedAt]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+        description: { type: ["string", "null"] }
+        vendorIds:
+          type: array
+          items: { type: integer }
+        providerModels:
+          type: array
+          items: { $ref: "#/components/schemas/ServiceProviderModels" }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    ServiceInput:
+      type: object
+      required: [name, description, vendorIds]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120, pattern: '\S' }
+        description: { type: ["string", "null"], maxLength: 500 }
+        vendorIds:
+          type: array
+          uniqueItems: true
+          items: { type: integer, minimum: 1 }
+        providerModels:
+          type: array
+          items: { $ref: "#/components/schemas/ServiceProviderModels" }
+    ServiceProviderModels:
+      type: object
+      required: [vendorId, modelIds]
+      properties:
+        vendorId: { type: integer, minimum: 1 }
+        modelIds:
+          type: array
+          uniqueItems: true
+          items: { type: string, minLength: 1, maxLength: 200, pattern: '\S' }
+    AssignableMember:
+      type: object
+      required: [userId, displayName, email]
+      properties:
+        userId: { type: string }
+        displayName: { type: ["string", "null"] }
+        email: { type: ["string", "null"], format: email }
+    ChangeImpact:
+      type: object
+      required: [changeId, candidateServices, affectedServiceIds, ownerUserId, decision, mitigation, updatedAt, updatedBy, version, reviewStatus]
+      properties:
+        changeId: { type: integer }
+        candidateServices:
+          type: array
+          items: { $ref: "#/components/schemas/Service" }
+        affectedServiceIds:
+          type: array
+          items: { type: integer }
+        ownerUserId: { type: ["string", "null"] }
+        decision:
+          type: ["string", "null"]
+          enum: [no_action, mitigate, monitor, not_affected, null]
+        mitigation: { type: ["string", "null"] }
+        updatedAt: { type: ["string", "null"], format: date-time }
+        updatedBy: { type: ["string", "null"] }
+        version: { type: integer, minimum: 0 }
+        reviewStatus:
+          type: string
+          enum: [needs_review, resolved]
+    ChangeImpactInput:
+      type: object
+      required: [affectedServiceIds, ownerUserId, decision, mitigation, expectedVersion]
+      properties:
+        affectedServiceIds:
+          type: array
+          uniqueItems: true
+          items: { type: integer, minimum: 1 }
+        ownerUserId: { type: ["string", "null"], minLength: 1 }
+        decision:
+          type: ["string", "null"]
+          enum: [no_action, mitigate, monitor, not_affected, null]
+        mitigation: { type: ["string", "null"], maxLength: 2000 }
+        expectedVersion: { type: integer, minimum: 0 }
+        updateReviewStatus:
+          type: boolean
+          description: Save the decision and its review-queue state together.
+        expectedReviewStatus:
+          type: string
+          enum: [needs_review, resolved]
+          description: Required when updating review status; protects against stale queue edits.
+        completeMitigation:
+          type: boolean
+          description: Explicitly complete saved mitigation work; valid only for mitigate decisions.
+    ModelLifecycleReview:
+      type: object
+      required:
+        - serviceId
+        - serviceName
+        - serviceDescription
+        - vendorId
+        - vendorName
+        - vendorSlug
+        - modelId
+        - effectiveDate
+        - dateQualifier
+        - evidenceUrl
+        - suggestedNextStep
+        - ownerUserId
+        - nextStep
+        - status
+        - version
+        - updatedAt
+      properties:
+        serviceId: { type: integer }
+        serviceName: { type: string }
+        serviceDescription: { type: ["string", "null"] }
+        vendorId: { type: integer }
+        vendorName: { type: string }
+        vendorSlug: { type: string }
+        modelId: { type: string }
+        effectiveDate: { type: string, format: date }
+        dateQualifier: { type: string }
+        evidenceUrl: { type: string, format: uri }
+        suggestedNextStep: { type: string }
+        ownerUserId: { type: ["string", "null"] }
+        nextStep: { type: ["string", "null"] }
+        status:
+          type: string
+          enum: [needs_review, planned, completed]
+        version: { type: integer, minimum: 0 }
+        updatedAt: { type: ["string", "null"], format: date-time }
+    ModelLifecycleReviewInput:
+      type: object
+      required: [serviceId, vendorId, modelId, ownerUserId, nextStep, status, expectedVersion]
+      properties:
+        serviceId: { type: integer, minimum: 1 }
+        vendorId: { type: integer, minimum: 1 }
+        modelId: { type: string, minLength: 1, maxLength: 200, pattern: '\S' }
+        ownerUserId: { type: string, minLength: 1 }
+        nextStep: { type: string, minLength: 1, maxLength: 2000, pattern: '\S' }
+        status:
+          type: string
+          enum: [planned, completed]
+        expectedVersion: { type: integer, minimum: 0 }
+    ChangeImpactHistoryEntry:
+      type: object
+      required: [id, version, actorUserId, actorDisplayName, createdAt, beforeState, afterState]
+      properties:
+        id: { type: integer }
+        version: { type: integer, minimum: 1 }
+        actorUserId: { type: ["string", "null"] }
+        actorDisplayName: { type: ["string", "null"] }
+        createdAt: { type: string, format: date-time }
+        beforeState: { $ref: "#/components/schemas/ChangeImpactSnapshot" }
+        afterState: { $ref: "#/components/schemas/ChangeImpactSnapshot" }
+    ChangeImpactHistoryPage:
+      type: object
+      required: [entries, nextCursor, hasMore]
+      properties:
+        entries:
+          type: array
+          items: { $ref: "#/components/schemas/ChangeImpactHistoryEntry" }
+        nextCursor:
+          type: ["string", "null"]
+        hasMore: { type: boolean }
+    ChangeImpactSnapshot:
+      type: object
+      required: [ownerUserId, decision, mitigation, affectedServices]
+      properties:
+        reviewStatus:
+          type: string
+          enum: [needs_review, resolved]
+          description: Review state captured with this decision; absent from older history.
+        ownerUserId: { type: ["string", "null"] }
+        ownerDisplayName: { type: ["string", "null"] }
+        decision:
+          type: ["string", "null"]
+          enum: [no_action, mitigate, monitor, not_affected, null]
+        mitigation: { type: ["string", "null"] }
+        affectedServices:
+          type: array
+          items:
+            type: object
+            required: [id, name]
+            properties:
+              id: { type: integer }
+              name: { type: string }
+    AuthSession:
+      type: object
+      required:
+        - authenticated
+        - workspaceAccessRevoked
+        - user
+      properties:
+        authenticated:
+          type: boolean
+          const: true
+        workspaceAccessRevoked:
+          type: boolean
+        user:
+          type: object
+          required:
+            - id
+            - role
+            - status
+          properties:
+            id:
+              type: string
+            role:
+              type: string
+              enum: [member, admin]
+            status:
+              type: string
+              enum: [active, suspended]
+            workspaceId:
+              type: ["string", "null"]
+            email:
+              type: string
+            authProvider:
+              type: string
+              enum: [google, password]
+            platformOperator:
+              type: boolean
+    PasswordSignUpInput:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+        password: { type: string, minLength: 12, maxLength: 128 }
+        returnTo:
+          type: string
+          maxLength: 2048
+          description: Same-origin relative path to resume after email verification.
+        campaignSource: { type: string, enum: [producthunt] }
+        campaign:
+          type: string
+          maxLength: 40
+          pattern: "^[a-z0-9]+(?:[-_][a-z0-9]+)*$"
+    PasswordSignInInput:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+        password: { type: string, minLength: 1, maxLength: 128 }
+    PasswordResetRequestInput:
+      type: object
+      required: [email]
+      properties:
+        email: { type: string, format: email, maxLength: 254 }
+    AuthEmailTokenInput:
+      type: object
+      required: [token]
+      properties:
+        token: { type: string, minLength: 32, maxLength: 512 }
+    PasswordResetInput:
+      type: object
+      required: [token, password]
+      properties:
+        token: { type: string, minLength: 32, maxLength: 512 }
+        password: { type: string, minLength: 12, maxLength: 128 }
+    AuthActionResponse:
+      type: object
+      required: [message]
+      properties:
+        message: { type: string }
+    Workspace:
+      type: object
+      required: [id, name, organizationSize, organizationLevel]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        organizationSize: { type: ["string", "null"] }
+        organizationLevel: { type: ["string", "null"] }
+    WorkspaceMembership:
+      type: object
+      required: [workspace, role, status]
+      properties:
+        workspace: { $ref: "#/components/schemas/Workspace" }
+        role: { type: string, enum: [member, admin] }
+        status: { type: string, enum: [active, suspended] }
+    WorkspaceInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 160 }
+        organizationSize: { type: ["string", "null"], maxLength: 80 }
+        organizationLevel: { type: ["string", "null"], maxLength: 80 }
+    ActiveWorkspaceInput:
+      type: object
+      required: [workspaceId]
+      properties:
+        workspaceId: { type: string, minLength: 1 }
+    WorkspaceSelection:
+      type: object
+      required: [activeWorkspaceId]
+      properties:
+        activeWorkspaceId: { type: string }
+    WorkspaceInvitationInput:
+      type: object
+      required: [email]
+      properties:
+        email: { type: string, format: email, maxLength: 320 }
+        replacesInvitationId: { type: string, minLength: 1 }
+    WorkspaceAccessRequestInput:
+      type: object
+      required: [email]
+      properties:
+        email: { type: string, format: email, maxLength: 320 }
+    WorkspaceAccessRequestInvitationInput:
+      type: object
+      required: [invitationId]
+      properties:
+        invitationId: { type: string, minLength: 1 }
+    MyWorkspaceAccessRequest:
+      type: object
+      required: [request]
+      properties:
+        request:
+          oneOf:
+            - $ref: "#/components/schemas/WorkspaceAccessRequest"
+            - type: "null"
+    WorkspaceAccessRequest:
+      type: object
+      required: [id, workspaceId, userId, email, status, invitationId, invitedAt, invitedBy, createdAt, alertRetryAvailable]
+      properties:
+        id: { type: string }
+        workspaceId: { type: string }
+        userId: { type: string }
+        email: { type: string, format: email }
+        status: { type: string, enum: [pending, invited] }
+        invitationId: { type: ["string", "null"] }
+        invitedAt: { type: ["string", "null"], format: date-time }
+        invitedBy: { type: ["string", "null"] }
+        createdAt: { type: string, format: date-time }
+        alertRetryAvailable: { type: boolean }
+    WorkspaceAccessRequestAdminView:
+      type: object
+      required: [id, workspaceId, userId, email, status, invitationId, invitedAt, invitedBy, createdAt, alertRetryAvailable, alertDeliveryStatus, alertUndeliveredCount]
+      properties:
+        id: { type: string }
+        workspaceId: { type: string }
+        userId: { type: string }
+        email: { type: string, format: email }
+        status: { type: string, enum: [pending, invited] }
+        invitationId: { type: ["string", "null"] }
+        invitedAt: { type: ["string", "null"], format: date-time }
+        invitedBy: { type: ["string", "null"] }
+        createdAt: { type: string, format: date-time }
+        alertRetryAvailable: { type: boolean }
+        alertDeliveryStatus:
+          type: string
+          enum: [delivered, retrying, exhausted, not_sent, blocked_unverified_admin_email]
+        alertUndeliveredCount: { type: integer, minimum: 0 }
+    WorkspaceAccessRequestAlertRetryResponse:
+      type: object
+      required: [restarted]
+      properties:
+        restarted: { type: boolean }
+    MyWorkspaceEmailVerification:
+      type: object
+      required: [hasVerifiedEmail]
+      properties:
+        hasVerifiedEmail: { type: boolean }
+    WorkspaceInvitationDeliveryRejected:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          enum: ["Invitation email could not be delivered; no invitation was retained"]
+    WorkspaceInvitationDeliveryRejectedCleanupFailed:
+      type: object
+      required: [error, invitationId]
+      properties:
+        error:
+          type: string
+          enum: ["Invitation email was rejected; automatic cleanup is queued and may take time. Revoke the retained invitation before retrying"]
+        invitationId: { type: string, minLength: 1 }
+    WorkspaceInvitationDeliveryUnknown:
+      type: object
+      required: [error, invitationId]
+      properties:
+        error:
+          type: string
+          enum: ["Invitation email delivery status is unknown; the invitation was retained to protect any link already sent"]
+        invitationId: { type: string, minLength: 1 }
+    WorkspaceInvitationAcceptInput:
+      type: object
+      required: [token]
+      properties:
+        token: { type: string, minLength: 32, maxLength: 256 }
+    WorkspaceInvitationAcceptError:
+      type: object
+      required: [error]
+      properties:
+        code:
+          type: string
+          enum: [INVITATION_EMAIL_UNVERIFIED, INVITATION_EMAIL_MISMATCH, INVITATION_UNAVAILABLE, MEMBERSHIP_EXISTS]
+        error: { type: string }
+    WorkspaceInvitation:
+      type: object
+      required: [id, workspaceId, email, expiresAt, actorUserId, deliveryUnknown, deliveryRejectedCleanupPending, acceptedAt, createdAt]
+      properties:
+        id: { type: string }
+        workspaceId: { type: string }
+        email: { type: string, format: email }
+        expiresAt: { type: string, format: date-time }
+        actorUserId: { type: string }
+        deliveryUnknown: { type: boolean, description: Whether invitation email delivery may have succeeded without confirmation }
+        deliveryRejectedCleanupPending: { type: boolean, description: Whether the provider confirmed rejection and automatic invitation cleanup is still pending }
+        acceptedAt: { type: ["string", "null"], format: date-time }
+        createdAt: { type: string, format: date-time }
+    WorkspaceInvitationHistoryItem:
+      type: object
+      required: [id, workspaceId, email, status, createdAt, expiresAt, actorUserId, deliveryUnknown, acceptedAt, acceptedBy, revokedAt, revokedBy, supersededBy]
+      properties:
+        id: { type: string }
+        workspaceId: { type: string }
+        email: { type: string, format: email }
+        status: { type: string, enum: [accepted, revoked, expired] }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        actorUserId: { type: string }
+        deliveryUnknown: { type: boolean, description: Whether invitation email delivery may have succeeded without confirmation }
+        acceptedAt: { type: ["string", "null"], format: date-time }
+        acceptedBy: { type: ["string", "null"] }
+        revokedAt: { type: ["string", "null"], format: date-time }
+        revokedBy: { type: ["string", "null"] }
+        supersededBy:
+          type: ["object", "null"]
+          description: The newer invitation that prevents this expired invitation from being replaced, regardless of the newer invitation's current status
+          required: [id, status, createdAt]
+          properties:
+            id: { type: string }
+            status: { type: string, enum: [pending, accepted, revoked, expired] }
+            createdAt: { type: string, format: date-time }
+    WorkspaceInvitationHistoryPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/WorkspaceInvitationHistoryItem" }
+        nextCursor: { type: ["string", "null"], description: Opaque cursor for the next page, or null when history is exhausted }
+    HealthStatus:
+      type: object
+      properties:
+        status:
+          type: string
+      required:
+        - status
+    Vendor:
+      type: object
+      required:
+        - id
+        - name
+        - slug
+        - category
+        - description
+        - accent
+        - monitored
+        - sourceCount
+        - lastChecked
+        - changeCount
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        slug:
+          type: string
+        category:
+          type: string
+        description:
+          type: string
+        accent:
+          type: string
+        monitored:
+          type: boolean
+        sourceCount:
+          type: integer
+        lastChecked:
+          type: string
+          format: date-time
+        changeCount:
+          type: integer
+    ProviderWatchLimit:
+      type: object
+      required: [workspaceId, plan, maxMonitoredProviders, monitoredProviders, overLimit, scannedProviders, excludedProviders]
+      properties:
+        workspaceId: { type: string }
+        plan: { type: string, enum: [starter, pro, team] }
+        maxMonitoredProviders: { type: integer }
+        monitoredProviders: { type: integer }
+        overLimit: { type: boolean }
+        scannedProviders:
+          type: array
+          items: { $ref: "#/components/schemas/ProviderScanCoverageEntry" }
+        excludedProviders:
+          type: array
+          items: { $ref: "#/components/schemas/ProviderScanCoverageEntry" }
+    ProviderScanCoverageEntry:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+    ProviderScanCoverageSelection:
+      type: object
+      required: [providerIds]
+      properties:
+        providerIds:
+          type: array
+          uniqueItems: true
+          items: { type: integer, minimum: 1 }
+    ProviderStatusIncident:
+      type: object
+      required: [id, vendorId, vendorName, vendorSlug, incidentIdentity, kind, eventType, lifecycle, title, summary, impact, startedAt, providerUpdatedAt, resolvedAt, sourceUrl, updates, detectedAt]
+      properties:
+        id: { type: integer }
+        vendorId: { type: integer }
+        vendorName: { type: string }
+        vendorSlug: { type: string }
+        incidentIdentity: { type: string }
+        kind: { type: string, enum: [incident, maintenance] }
+        eventType: { type: string, enum: [new, update, resolved, maintenance] }
+        lifecycle: { type: string }
+        title: { type: string }
+        summary: { type: string }
+        impact: { type: [string, "null"] }
+        startedAt: { type: [string, "null"], format: date-time }
+        providerUpdatedAt: { type: [string, "null"], format: date-time }
+        resolvedAt: { type: [string, "null"], format: date-time }
+        sourceUrl: { type: string, format: uri }
+        updates:
+          type: array
+          items:
+            type: object
+            required: [id, status, body, createdAt]
+            properties:
+              id: { type: string }
+              status: { type: string }
+              body: { type: string }
+              createdAt: { type: [string, "null"], format: date-time }
+        detectedAt: { type: string, format: date-time }
+    VendorMonitoringUpdate:
+      type: object
+      required:
+        - monitored
+      properties:
+        monitored:
+          type: boolean
+    VendorSource:
+      type: object
+      required:
+        - id
+        - vendorId
+        - vendorName
+        - vendorSlug
+        - name
+        - url
+        - sourceType
+        - enabled
+        - lastChecked
+        - lastError
+      properties:
+        id:
+          type: integer
+        vendorId:
+          type: integer
+        vendorName:
+          type: string
+        vendorSlug:
+          type: string
+        name:
+          type: string
+        url:
+          type: string
+          format: uri
+        sourceType:
+          type: string
+        enabled:
+          type: boolean
+        lastChecked:
+          type: ["string", "null"]
+          format: date-time
+        lastError:
+          type: ["string", "null"]
+    SecurityAdvisoryProduct:
+      type: object
+      required: [name, versions]
+      properties:
+        name: { type: string }
+        versions:
+          type: array
+          items: { type: string }
+    SecurityAdvisoryRevision:
+      type: object
+      required: [fingerprint, observedAt, title, description, publishedAt, updatedAt, severity, cves, products]
+      properties:
+        fingerprint: { type: string }
+        observedAt: { type: string, format: date-time }
+        sourceUrl: { type: string, format: uri }
+        title: { type: string }
+        description: { type: string }
+        publishedAt: { type: ["string", "null"], format: date-time }
+        updatedAt: { type: ["string", "null"], format: date-time }
+        severity: { type: ["string", "null"] }
+        cves:
+          type: array
+          items: { type: string }
+        products:
+          type: array
+          items: { $ref: "#/components/schemas/SecurityAdvisoryProduct" }
+    SecurityAdvisoryEvidence:
+      type: object
+      required: [identity, publisher, publishedAt, updatedAt, severity, cves, products, applicability, applicabilityEvidence, description, revisions]
+      properties:
+        identity: { type: string }
+        publisher: { type: string, enum: [Google Cloud, AWS, Microsoft] }
+        publishedAt: { type: ["string", "null"], format: date-time }
+        updatedAt: { type: ["string", "null"], format: date-time }
+        severity: { type: ["string", "null"] }
+        cves:
+          type: array
+          items: { type: string }
+        products:
+          type: array
+          items: { $ref: "#/components/schemas/SecurityAdvisoryProduct" }
+        applicability: { type: string, enum: [mapped, unknown] }
+        applicabilityEvidence: { type: ["string", "null"] }
+        description: { type: string }
+        revisions:
+          type: array
+          items: { $ref: "#/components/schemas/SecurityAdvisoryRevision" }
+    ChangeSummary:
+      type: object
+      required:
+        - id
+        - vendorId
+        - vendorName
+        - vendorSlug
+        - title
+        - summary
+        - category
+        - severity
+        - score
+        - status
+        - detectedAt
+        - effectiveDate
+        - confidence
+        - sourceType
+        - modelId
+        - analysisStatus
+        - analysisError
+        - analysisStartedAt
+        - analysisRecoveryReason
+        - securityAdvisory
+      properties:
+        id:
+          type: integer
+        vendorId:
+          type: integer
+        vendorName:
+          type: string
+        vendorSlug:
+          type: string
+        title:
+          type: string
+        summary:
+          type: ["string", "null"]
+        category:
+          type: ["string", "null"]
+        severity:
+          type: ["string", "null"]
+          enum: [critical, high, medium, low]
+        score:
+          type: ["integer", "null"]
+        status:
+          type: string
+          enum: [needs_review, resolved]
+        detectedAt:
+          type: string
+          format: date-time
+        effectiveDate:
+          type: ["string", "null"]
+          format: date
+        confidence:
+          type: ["integer", "null"]
+        sourceType:
+          type: string
+        securityAdvisory:
+          oneOf:
+            - $ref: "#/components/schemas/SecurityAdvisoryEvidence"
+            - type: "null"
+        modelId:
+          type: ["string", "null"]
+        analysisStatus:
+          type: string
+          enum: [pending, analyzing, complete, failed, not_required]
+        analysisError:
+          type: ["string", "null"]
+        analysisProvider:
+          type: ["string", "null"]
+          enum: [replicate, openai, null]
+        analysisModel:
+          type: ["string", "null"]
+        analysisStartedAt:
+          type: ["string", "null"]
+          format: date-time
+        analysisRecoveryReason:
+          type: ["string", "null"]
+    ChangeDetail:
+      allOf:
+        - $ref: "#/components/schemas/ChangeSummary"
+        - type: object
+          required:
+            - beforeText
+            - afterText
+            - whyItMatters
+            - recommendation
+            - evidenceUrl
+            - impactedAreas
+            - scoreBreakdown
+            - reviewer
+            - reviewNote
+            - analyzedAt
+            - analysisAttempts
+            - evidenceBasis
+          properties:
+            beforeText:
+              type: string
+            afterText:
+              type: string
+            whyItMatters:
+              type: ["string", "null"]
+            recommendation:
+              type: ["string", "null"]
+            evidenceUrl:
+              type: string
+              format: uri
+            impactedAreas:
+              type: ["array", "null"]
+              items:
+                type: string
+            scoreBreakdown:
+              type: ["object", "null"]
+              required:
+                - availability
+                - cost
+                - leadTime
+                - confidence
+              properties:
+                availability:
+                  type: integer
+                cost:
+                  type: integer
+                leadTime:
+                  type: integer
+                confidence:
+                  type: integer
+            reviewer:
+              type: ["string", "null"]
+            reviewNote:
+              type: ["string", "null"]
+            analyzedAt:
+              type: ["string", "null"]
+              format: date-time
+            analysisAttempts:
+              type: array
+              items:
+                $ref: "#/components/schemas/AnalysisAttempt"
+            evidenceBasis:
+              type: ["object", "null"]
+              required:
+                - before
+                - after
+              properties:
+                before:
+                  type: string
+                after:
+                  type: string
+    AnalysisAttempt:
+      type: object
+      required: [startedAt, outcome, failureSummary, provider, model, providerAttempts]
+      properties:
+        startedAt:
+          type: string
+          format: date-time
+        outcome:
+          type: string
+          enum: [running, succeeded, failed, abandoned]
+        failureSummary:
+          type: ["string", "null"]
+        provider:
+          type: ["string", "null"]
+          enum: [replicate, openai, null]
+        model:
+          type: ["string", "null"]
+          enum: [openai/gpt-oss-20b, gpt-5-mini, null]
+        providerAttempts:
+          type: array
+          items:
+            $ref: "#/components/schemas/AnalysisProviderAttempt"
+    AnalysisProviderAttempt:
+      type: object
+      required: [provider, model, outcome, failureSummary]
+      properties:
+        provider:
+          type: ["string", "null"]
+          enum: [replicate, openai, null]
+        model:
+          type: ["string", "null"]
+          enum: [openai/gpt-oss-20b, gpt-5-mini, null]
+        outcome:
+          type: string
+          enum: [running, succeeded, failed, abandoned]
+        failureSummary:
+          type: ["string", "null"]
+    ChangeReviewInput:
+      type: object
+      required:
+        - status
+      properties:
+        status:
+          type: string
+          enum: [needs_review, resolved]
+        reviewer:
+          type: ["string", "null"]
+        reviewNote:
+          type: ["string", "null"]
+    ExposureProfile:
+      type: object
+      required:
+        - companyName
+        - environment
+        - dataTypes
+        - trafficTier
+        - onboardingComplete
+        - canImportLegacyProfile
+      properties:
+        companyName:
+          type: string
+        environment:
+          type: string
+          enum: [production, staging, experimental]
+        dataTypes:
+          type: array
+          items:
+            type: string
+        trafficTier:
+          type: string
+          enum: [low, medium, high]
+        onboardingComplete:
+          type: boolean
+        canImportLegacyProfile:
+          type: boolean
+    ExposureProfileInput:
+      type: object
+      required:
+        - companyName
+        - environment
+        - dataTypes
+        - trafficTier
+      properties:
+        companyName:
+          type: string
+          minLength: 1
+        environment:
+          type: string
+          enum: [production, staging, experimental]
+        dataTypes:
+          type: array
+          items:
+            type: string
+        trafficTier:
+          type: string
+          enum: [low, medium, high]
+    AiProvider:
+      type: object
+      required:
+        - id
+        - label
+        - enabled
+        - detail
+      properties:
+        id:
+          type: string
+          enum: [replicate, openai]
+        label:
+          type: string
+        enabled:
+          type: boolean
+        detail:
+          type: string
+    AiProviderSettings:
+      type: object
+      required:
+        - id
+        - analysisPrimaryProvider
+        - analysisFallbackProvider
+        - availableProviders
+        - updatedAt
+      properties:
+        id:
+          type: integer
+        analysisPrimaryProvider:
+          type: string
+          enum: [replicate, openai]
+        analysisFallbackProvider:
+          type: ["string", "null"]
+          enum: [replicate, openai, null]
+        availableProviders:
+          type: array
+          items:
+            $ref: "#/components/schemas/AiProvider"
+        updatedAt:
+          type: string
+          format: date-time
+    AiProviderSettingsInput:
+      type: object
+      required:
+        - analysisPrimaryProvider
+        - analysisFallbackProvider
+      properties:
+        analysisPrimaryProvider:
+          type: string
+          enum: [replicate, openai]
+        analysisFallbackProvider:
+          type: ["string", "null"]
+          enum: [replicate, openai, null]
+    FeedbackSubmission:
+      type: object
+      required:
+        - id
+        - workspaceId
+        - userId
+        - category
+        - rating
+        - message
+        - contextPath
+        - createdAt
+      properties:
+        id:
+          type: integer
+        workspaceId:
+          type: string
+        userId:
+          type: string
+        category:
+          type: string
+          enum: [general, usability, data_quality, bug, feature_request]
+        rating:
+          type: ["integer", "null"]
+          minimum: 1
+          maximum: 5
+        message:
+          type: string
+        contextPath:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+          format: date-time
+    FeedbackInput:
+      type: object
+      required:
+        - category
+        - message
+      properties:
+        category:
+          type: string
+          enum: [general, usability, data_quality, bug, feature_request]
+        rating:
+          type: ["integer", "null"]
+          minimum: 1
+          maximum: 5
+        message:
+          type: string
+          minLength: 10
+          maxLength: 2000
+        contextPath:
+          type: ["string", "null"]
+          maxLength: 500
+    EnterpriseInquiryInput:
+      type: object
+      required: [name, email, organization, teamSize, requirements]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        email: { type: string, format: email, maxLength: 320 }
+        organization: { type: string, minLength: 1, maxLength: 180 }
+        teamSize:
+          type: string
+          enum: ["1-10", "11-50", "51-200", "201-500", "500+"]
+        providerInterests: { type: string, maxLength: 500 }
+        timeline: { type: string, maxLength: 120 }
+        requirements: { type: string, minLength: 20, maxLength: 3000 }
+        website:
+          type: string
+          maxLength: 200
+          description: Hidden honeypot field used to reject automated submissions.
+    EnterpriseInquiryAccepted:
+      type: object
+      required: [accepted]
+      properties:
+        accepted: { type: boolean, const: true }
+    ContactMessageInput:
+      type: object
+      required: [name, email, subject, message]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        email: { type: string, format: email, maxLength: 320 }
+        subject: { type: string, minLength: 1, maxLength: 180 }
+        message: { type: string, minLength: 10, maxLength: 5000 }
+        website:
+          type: string
+          maxLength: 200
+          description: Hidden honeypot field used to reject automated submissions.
+    ContactMessageAccepted:
+      type: object
+      required: [accepted]
+      properties:
+        accepted: { type: boolean, const: true }
+    PlatformFeedbackSubmission:
+      allOf:
+        - $ref: "#/components/schemas/FeedbackSubmission"
+        - type: object
+          required: [companyName, workspaceName, status, internalNote, statusUpdatedBy, statusUpdatedAt]
+          properties:
+            companyName:
+              type: ["string", "null"]
+            workspaceName:
+              type: string
+            status:
+              type: string
+              enum: [new, reviewing, planned, closed]
+            internalNote:
+              type: ["string", "null"]
+            statusUpdatedBy:
+              type: ["string", "null"]
+            statusUpdatedAt:
+              type: ["string", "null"]
+              format: date-time
+    PlatformWorkspaceSourceHealth:
+      type: object
+      required: [id, vendorName, vendorSlug, name, enabled, monitored, scanEligible, status, lastChecked, lastSuccessfulSnapshotAt, lastError]
+      properties:
+        id: { type: integer }
+        vendorName: { type: string }
+        vendorSlug: { type: string }
+        name: { type: string }
+        enabled: { type: boolean }
+        monitored: { type: boolean }
+        scanEligible: { type: boolean }
+        status: { type: string, enum: [healthy, failed, stale, paused, out_of_scope] }
+        lastChecked: { type: ["string", "null"], format: date-time }
+        lastSuccessfulSnapshotAt: { type: ["string", "null"], format: date-time }
+        lastError: { type: ["string", "null"] }
+    PlatformWorkspaceSourceHealthSummary:
+      type: object
+      required: [id, name, createdAt, completeness, monitoredSourceCount, healthySourceCount, failedSourceCount, staleSourceCount, pausedSourceCount, outOfScopeSourceCount, latestScan, recentScans, sources]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        createdAt: { type: string, format: date-time }
+        completeness: { type: string, enum: [current, partial, no_data] }
+        monitoredSourceCount: { type: integer }
+        healthySourceCount: { type: integer }
+        failedSourceCount: { type: integer }
+        staleSourceCount: { type: integer }
+        pausedSourceCount: { type: integer }
+        outOfScopeSourceCount: { type: integer }
+        latestScan:
+          type: [object, "null"]
+          allOf: [{ $ref: "#/components/schemas/AdminScanRun" }]
+        recentScans:
+          type: array
+          items: { $ref: "#/components/schemas/AdminScanRun" }
+        sources:
+          type: array
+          items: { $ref: "#/components/schemas/PlatformWorkspaceSourceHealth" }
+    PlatformSourceHealth:
+      type: object
+      required: [generatedAt, freshnessWindowHours, customerWorkspaceCount, currentWorkspaceCount, incompleteWorkspaceCount, workspaces]
+      properties:
+        generatedAt: { type: string, format: date-time }
+        freshnessWindowHours: { type: integer, const: 24 }
+        customerWorkspaceCount: { type: integer }
+        currentWorkspaceCount: { type: integer }
+        incompleteWorkspaceCount: { type: integer }
+        workspaces:
+          type: array
+          items: { $ref: "#/components/schemas/PlatformWorkspaceSourceHealthSummary" }
+    PlatformFeedbackUpdate:
+      type: object
+      required: [status, internalNote]
+      properties:
+        status:
+          type: string
+          enum: [new, reviewing, planned, closed]
+        internalNote:
+          type: ["string", "null"]
+          maxLength: 2000
+    NotificationPreferences:
+      type: object
+      required:
+        - id
+        - notificationEmail
+        - urgentAlertsEnabled
+        - weeklyDigestEnabled
+        - analysisFallbackAlertsEnabled
+        - urgentThreshold
+        - updatedAt
+      properties:
+        id:
+          type: integer
+        notificationEmail:
+          type: string
+        urgentAlertsEnabled:
+          type: boolean
+        weeklyDigestEnabled:
+          type: boolean
+        analysisFallbackAlertsEnabled:
+          type: boolean
+        urgentThreshold:
+          type: integer
+          minimum: 50
+          maximum: 100
+        updatedAt:
+          type: string
+          format: date-time
+    NotificationInbox:
+      type: object
+      required: [workspaceId, items, announcements, unreadCount]
+      properties:
+        workspaceId: { type: string }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/NotificationInboxItem" }
+        announcements:
+          type: array
+          items: { $ref: "#/components/schemas/ProductAnnouncement" }
+        unreadCount: { type: integer, minimum: 0 }
+    NotificationInboxItem:
+      type: object
+      required: [id, kind, title, detail, href, createdAt, dueDate, ownerLabel, readAt]
+      properties:
+        id: { type: string, minLength: 1 }
+        kind:
+          type: string
+          enum: [change_review, lifecycle_review]
+        title: { type: string }
+        detail: { type: string }
+        href: { type: string }
+        createdAt: { type: ["string", "null"], format: date-time }
+        dueDate:
+          type: ["string", "null"]
+          pattern: '^\d{4}-\d{2}-\d{2}$'
+        ownerLabel: { type: ["string", "null"] }
+        readAt: { type: ["string", "null"], format: date-time }
+    ProductAnnouncement:
+      type: object
+      required: [id, title, message, publishedAt, href, status, dismissedAt]
+      properties:
+        id: { type: string, minLength: 1 }
+        title: { type: string }
+        message: { type: string }
+        publishedAt: { type: string, format: date-time }
+        href: { type: string }
+        status: { type: string, enum: [published, archived] }
+        dismissedAt: { type: ["string", "null"], format: date-time }
+    PlatformAnnouncement:
+      type: object
+      required: [id, title, message, publishedAt, href, status, createdAt, updatedAt]
+      properties:
+        id: { type: string, minLength: 1 }
+        title: { type: string }
+        message: { type: string }
+        publishedAt: { type: ["string", "null"], format: date-time }
+        href: { type: string }
+        status: { type: string, enum: [draft, published, archived] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    PlatformAnnouncementInput:
+      type: object
+      required: [title, message, href]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 180 }
+        message: { type: string, minLength: 1, maxLength: 2000 }
+        href: { type: string, minLength: 1, maxLength: 300 }
+    PlatformAnnouncementUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        title: { type: string, minLength: 1, maxLength: 180 }
+        message: { type: string, minLength: 1, maxLength: 2000 }
+        href: { type: string, minLength: 1, maxLength: 300 }
+        status: { type: string, enum: [draft, published, archived] }
+    NotificationInboxStateInput:
+      type: object
+      required: [workspaceId, notificationId, action]
+      properties:
+        workspaceId: { type: string, minLength: 1 }
+        notificationId: { type: string, minLength: 1, maxLength: 300 }
+        action:
+          type: string
+          enum: [read, dismiss]
+    NotificationInboxState:
+      type: object
+      required: [notificationId, readAt, dismissed]
+      properties:
+        notificationId: { type: string }
+        readAt: { type: ["string", "null"], format: date-time }
+        dismissed: { type: boolean }
+    DismissProductAnnouncementResponse:
+      type: object
+      required: [announcementId, dismissed]
+      properties:
+        announcementId: { type: string }
+        dismissed: { type: boolean }
+    NotificationPreferencesInput:
+      type: object
+      required:
+        - notificationEmail
+        - urgentAlertsEnabled
+        - weeklyDigestEnabled
+        - analysisFallbackAlertsEnabled
+        - urgentThreshold
+      properties:
+        notificationEmail:
+          type: string
+          format: email
+        urgentAlertsEnabled:
+          type: boolean
+        weeklyDigestEnabled:
+          type: boolean
+        analysisFallbackAlertsEnabled:
+          type: boolean
+        urgentThreshold:
+          type: integer
+          minimum: 50
+          maximum: 100
+    NotificationDelivery:
+      type: object
+      required:
+        - id
+        - type
+        - status
+        - recipientEmail
+        - changeId
+        - subject
+        - score
+        - evidenceUrl
+        - effectiveDate
+        - recommendation
+        - summary
+        - providerMessageId
+        - attemptCount
+        - sentAt
+        - failureReason
+      properties:
+        id:
+          type: integer
+        type:
+          type: string
+          enum: [urgent_alert, weekly_digest, settings_test]
+        status:
+          type: string
+          enum: [accepted, failed, quarantined]
+        recipientEmail:
+          type: string
+          format: email
+        changeId:
+          type: ["integer", "null"]
+        subject:
+          type: string
+        score:
+          type: ["integer", "null"]
+        evidenceUrl:
+          type: ["string", "null"]
+          format: uri
+        effectiveDate:
+          type: ["string", "null"]
+          format: date
+        recommendation:
+          type: ["string", "null"]
+        summary:
+          type: ["object", "null"]
+          additionalProperties: true
+        providerMessageId:
+          type: ["string", "null"]
+        attemptCount:
+          type: integer
+          minimum: 1
+        sentAt:
+          type: string
+          format: date-time
+        failureReason:
+          type: ["string", "null"]
+        quarantineReason:
+          type: ["string", "null"]
+          enum: [workspace_mismatch, missing_change, invalid_reference, admin_quarantine, null]
+        quarantinedAt:
+          type: ["string", "null"]
+          format: date-time
+    NotificationBackfillFinding:
+      type: object
+      required:
+        - deliveryId
+        - type
+        - workspaceId
+        - changeId
+        - expectedQuarantineReason
+        - existingQuarantineReason
+        - action
+      properties:
+        deliveryId: { type: integer }
+        type: { type: string }
+        workspaceId: { type: string }
+        changeId: { type: ["integer", "null"] }
+        expectedQuarantineReason:
+          type: string
+          enum: [workspace_mismatch, missing_change, invalid_reference]
+        existingQuarantineReason:
+          type: ["string", "null"]
+        action:
+          type: string
+          enum: [quarantine, already_quarantined]
+    NotificationBackfillAudit:
+      type: object
+      required: [workspaceId, scanned, findings]
+      properties:
+        workspaceId: { type: string }
+        scanned: { type: integer }
+        findings:
+          type: array
+          items: { $ref: "#/components/schemas/NotificationBackfillFinding" }
+    NotificationBackfillResult:
+      allOf:
+        - $ref: "#/components/schemas/NotificationBackfillAudit"
+        - type: object
+          required: [quarantined, alreadyQuarantined, quarantinedDeliveryIds, nextCursor, hasMore, remaining, batchSize, deliveriesChanged]
+          properties:
+            quarantined: { type: integer }
+            alreadyQuarantined: { type: integer }
+            quarantinedDeliveryIds:
+              type: array
+              items: { type: integer }
+            nextCursor:
+              type: ["integer", "null"]
+            hasMore: { type: boolean }
+            remaining: { type: integer }
+            batchSize: { type: integer }
+            deliveriesChanged: { type: boolean }
+    NotificationBackfillFailure:
+      type: object
+      required: [error, lastConfirmedCursor, deliveriesChanged]
+      properties:
+        error: { type: string }
+        lastConfirmedCursor:
+          type: ["integer", "null"]
+        deliveriesChanged:
+          type: boolean
+    BackfillAdminNotificationsInput:
+      allOf:
+        - $ref: "#/components/schemas/AdminConfirmedAction"
+        - type: object
+          required: [workspaceId]
+          properties:
+            workspaceId:
+              type: string
+              minLength: 1
+            cursor:
+              type: integer
+              minimum: 0
+            batchSize:
+              type: integer
+              minimum: 1
+              maximum: 100
+    DigestSummary:
+      type: object
+      required:
+        - generatedAt
+        - unresolvedCount
+        - upcomingCount
+        - unresolvedChanges
+        - upcomingChanges
+      properties:
+        generatedAt:
+          type: string
+          format: date-time
+        unresolvedCount:
+          type: integer
+        upcomingCount:
+          type: integer
+        unresolvedChanges:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChangeSummary"
+        upcomingChanges:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChangeSummary"
+    NotificationCenter:
+      type: object
+      required:
+        - preferences
+        - digest
+        - deliveries
+      properties:
+        preferences:
+          $ref: "#/components/schemas/NotificationPreferences"
+        digest:
+          $ref: "#/components/schemas/DigestSummary"
+        deliveries:
+          type: array
+          items:
+            $ref: "#/components/schemas/NotificationDelivery"
+        coverageNotices:
+          type: array
+          items:
+            $ref: "#/components/schemas/CoverageNoticeDelivery"
+    CoverageNoticeDelivery:
+      type: object
+      required:
+        - id
+        - eventId
+        - recipientEmail
+        - subject
+        - status
+        - attemptCount
+        - nextAttemptAt
+        - failureReason
+        - providerMessageId
+        - createdAt
+        - acceptedAt
+      properties:
+        id: { type: integer }
+        eventId: { type: string }
+        recipientEmail: { type: string }
+        subject: { type: string }
+        status:
+          type: string
+          enum: [pending, accepted, failed]
+        attemptCount: { type: integer, minimum: 0 }
+        nextAttemptAt: { type: string, format: date-time }
+        failureReason: { type: ["string", "null"] }
+        providerMessageId: { type: ["string", "null"] }
+        createdAt: { type: string, format: date-time }
+        acceptedAt: { type: ["string", "null"], format: date-time }
+    AcceptedAlertHistoryRepair:
+      type: object
+      required:
+        - id
+        - changeId
+        - recipientEmail
+        - subject
+        - providerMessageId
+        - acceptedAt
+        - historyRepairAttemptCount
+        - failureReason
+        - updatedAt
+      properties:
+        id: { type: integer }
+        changeId: { type: integer }
+        recipientEmail: { type: string }
+        subject: { type: string }
+        providerMessageId: { type: ["string", "null"] }
+        acceptedAt: { type: string, format: date-time }
+        historyRepairAttemptCount: { type: integer, minimum: 0 }
+        failureReason: { type: ["string", "null"] }
+        updatedAt: { type: string, format: date-time }
+    AcceptedAlertHistoryRepairs:
+      type: array
+      items: { $ref: "#/components/schemas/AcceptedAlertHistoryRepair" }
+    AcceptedAlertHistoryRepairResult:
+      type: object
+      required: [outcome]
+      properties:
+        outcome:
+          type: string
+          enum: [completed]
+    WeeklyDigestSendResult:
+      type: object
+      required:
+        - digest
+        - delivery
+      properties:
+        digest:
+          $ref: "#/components/schemas/DigestSummary"
+        delivery:
+          $ref: "#/components/schemas/NotificationDelivery"
+    NotificationTestSendResult:
+      type: object
+      required:
+        - delivery
+      properties:
+        delivery:
+          $ref: "#/components/schemas/NotificationDelivery"
+    DashboardSummary:
+      type: object
+      required:
+        - monitoredVendors
+        - totalVendors
+        - needsReview
+        - highImpact
+        - upcoming
+        - lastScan
+        - riskDistribution
+        - recentChanges
+        - coverage
+      properties:
+        monitoredVendors:
+          type: integer
+        totalVendors:
+          type: integer
+        needsReview:
+          type: integer
+        highImpact:
+          type: integer
+        upcoming:
+          type: integer
+        lastScan:
+          type: string
+          format: date-time
+        riskDistribution:
+          type: object
+          required:
+            - critical
+            - high
+            - medium
+            - low
+          properties:
+            critical:
+              type: integer
+            high:
+              type: integer
+            medium:
+              type: integer
+            low:
+              type: integer
+        recentChanges:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChangeSummary"
+        coverage:
+          type: object
+          required:
+            - sources
+            - documents
+            - reliability
+          properties:
+            sources:
+              type: integer
+            documents:
+              type: integer
+            reliability:
+              type: integer
+    AdminConfirmedAction:
+      type: object
+      required: [confirmed]
+      properties:
+        confirmed: { type: boolean, const: true }
+    AdminMember:
+      type: object
+      required: [userId, workspaceId, displayName, role, status, createdAt, updatedAt]
+      properties:
+        userId: { type: string }
+        workspaceId: { type: string }
+        displayName: { type: [string, "null"] }
+        role: { type: string, enum: [member, admin] }
+        status: { type: string, enum: [active, suspended] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    AdminMemberUpdate:
+      allOf:
+        - $ref: "#/components/schemas/AdminConfirmedAction"
+        - type: object
+          properties:
+            displayName: { type: [string, "null"], maxLength: 200 }
+            role: { type: string, enum: [member, admin] }
+            status: { type: string, enum: [active, suspended] }
+    AdminVendorUpdate:
+      allOf:
+        - $ref: "#/components/schemas/AdminConfirmedAction"
+        - type: object
+          required: [monitored]
+          properties:
+            monitored: { type: boolean }
+    AdminSource:
+      allOf:
+        - $ref: "#/components/schemas/VendorSource"
+        - type: object
+          required: [vendorName, vendorSlug, lastSuccessfulSnapshotAt]
+          properties:
+            lastSuccessfulSnapshotAt:
+              type: ["string", "null"]
+              format: date-time
+    PlatformSource:
+      type: object
+      required: [id, vendorName, vendorSlug, name, url, sourceType, enabled]
+      properties:
+        id: { type: integer }
+        vendorName: { type: string }
+        vendorSlug: { type: string }
+        name: { type: string }
+        url: { type: string, format: uri }
+        sourceType: { type: string }
+        enabled: { type: boolean }
+    PlatformSourceUpdate:
+      allOf:
+        - $ref: "#/components/schemas/AdminConfirmedAction"
+        - type: object
+          required: [enabled]
+          properties:
+            enabled: { type: boolean }
+    AdminNotificationUpdate:
+      allOf:
+        - $ref: "#/components/schemas/AdminConfirmedAction"
+        - type: object
+          required: [action]
+          properties:
+            action:
+              type: string
+              enum: [repair, quarantine]
+            changeId:
+              type: ["integer", "null"]
+              minimum: 1
+            workspaceId:
+              type: ["string", "null"]
+              minLength: 1
+              maxLength: 200
+            reason:
+              type: ["string", "null"]
+              minLength: 1
+              maxLength: 500
+    AdminProvider:
+      type: object
+      required: [vendor, sources]
+      properties:
+        vendor: { $ref: "#/components/schemas/Vendor" }
+        sources:
+          type: array
+          items: { $ref: "#/components/schemas/AdminSource" }
+    AdminScanCoverageProvider:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: integer }
+        name: { type: string }
+    AdminScanRun:
+      type: object
+      required: [id, workspaceId, status, actorUserId, sourcesChecked, changesDetected, unchanged, failed, scannedProviders, excludedProviders, startedAt, completedAt, error]
+      properties:
+        id: { type: integer }
+        workspaceId: { type: string }
+        status: { type: string, enum: [running, completed, failed, abandoned] }
+        actorUserId: { type: [string, "null"] }
+        sourcesChecked: { type: integer }
+        changesDetected: { type: integer }
+        unchanged: { type: integer }
+        failed: { type: integer }
+        scannedProviders:
+          type: [array, "null"]
+          items: { $ref: "#/components/schemas/AdminScanCoverageProvider" }
+        excludedProviders:
+          type: [array, "null"]
+          items: { $ref: "#/components/schemas/AdminScanCoverageProvider" }
+        startedAt: { type: string, format: date-time }
+        completedAt: { type: [string, "null"], format: date-time }
+        error: { type: [string, "null"] }
+    AdminAuditLog:
+      type: object
+      required: [id, workspaceId, actorUserId, action, targetType, targetId, metadata, createdAt]
+      properties:
+        id: { type: integer }
+        workspaceId: { type: string }
+        actorUserId: { type: string }
+        action: { type: string }
+        targetType: { type: string }
+        targetId: { type: string }
+        metadata: { type: object, additionalProperties: true }
+        createdAt: { type: string, format: date-time }
+    PaddleIgnoredEvent:
+      type: object
+      required: [eventId, eventType, occurredAt, priceId, canRecover]
+      properties:
+        eventId: { type: string }
+        eventType: { type: string }
+        occurredAt: { type: string, format: date-time }
+        priceId: { type: ["string", "null"] }
+        canRecover: { type: boolean }
+    PaddleRecoveryHistoryEntry:
+      type: object
+      required: [eventId, eventType, occurredAt, priceId, canRecover, status]
+      properties:
+        eventId: { type: string }
+        eventType: { type: string }
+        occurredAt: { type: string, format: date-time }
+        priceId: { type: ["string", "null"] }
+        canRecover: { type: boolean }
+        status:
+          type: string
+          enum: [pending, applied, superseded]
+    RecoverPaddleIgnoredEventResponse:
+      type: object
+      required: [eventId, outcome]
+      properties:
+        eventId: { type: string }
+        outcome: { type: string, enum: [applied, superseded] }
+    AdminOverview:
+      type: object
+      required: [checkpointConfirmedAt, health, currentScan, recentScan, healthySources, failedSources, staleSources, notifications, members]
+      properties:
+        checkpointConfirmedAt: { type: string, format: date-time }
+        health:
+          type: object
+          required: [vendorCount, sourceCount, enabledSourceCount]
+          properties:
+            vendorCount: { type: integer }
+            sourceCount: { type: integer }
+            enabledSourceCount: { type: integer }
+        currentScan:
+          type: [object, "null"]
+          allOf: [{ $ref: "#/components/schemas/AdminScanRun" }]
+        recentScan:
+          type: [object, "null"]
+          allOf: [{ $ref: "#/components/schemas/AdminScanRun" }]
+        healthySources:
+          type: array
+          items: { $ref: "#/components/schemas/AdminSource" }
+        failedSources:
+          type: array
+          items: { $ref: "#/components/schemas/AdminSource" }
+        staleSources:
+          type: array
+          items: { $ref: "#/components/schemas/AdminSource" }
+        notifications:
+          type: object
+          required: [accepted, failed, needsRepair, quarantined]
+          properties:
+            accepted: { type: integer }
+            failed: { type: integer }
+            needsRepair: { type: integer }
+            quarantined: { type: integer }
+        members:
+          type: object
+          required: [active, suspended, admins]
+          properties:
+            active: { type: integer }
+            suspended: { type: integer }
+            admins: { type: integer }
+    PlatformOverview:
+      type: object
+      required: [generatedAt, users, workspaces, subscriptions, onboarding, feedback]
+      properties:
+        generatedAt: { type: string, format: date-time }
+        users:
+          type: object
+          required: [knownAccounts, activeWorkspaceMembers, newAccountsLast30Days, suspendedAccounts]
+          properties:
+            knownAccounts: { type: integer }
+            activeWorkspaceMembers: { type: integer }
+            newAccountsLast30Days: { type: integer }
+            suspendedAccounts: { type: integer }
+        workspaces:
+          type: object
+          required: [customerWorkspaces, newLast30Days]
+          properties:
+            customerWorkspaces: { type: integer }
+            newLast30Days: { type: integer }
+        subscriptions:
+          type: object
+          required: [active, trialing, pastDue, paused, canceled, refunded, pro, team]
+          properties:
+            active: { type: integer }
+            trialing: { type: integer }
+            pastDue: { type: integer }
+            paused: { type: integer }
+            canceled: { type: integer }
+            refunded: { type: integer }
+            pro: { type: integer }
+            team: { type: integer }
+        onboarding:
+          type: object
+          required: [completedWorkspaces, incompleteWorkspaces, notStartedWorkspaces]
+          properties:
+            completedWorkspaces: { type: integer }
+            incompleteWorkspaces: { type: integer }
+            notStartedWorkspaces: { type: integer }
+        feedback:
+          type: object
+          required: [awaitingReview]
+          properties:
+            awaitingReview: { type: integer }
+    PlatformPageInfo:
+      type: object
+      required: [page, pageSize, total, generatedAt]
+      properties:
+        page: { type: integer }
+        pageSize: { type: integer }
+        total: { type: integer }
+        generatedAt: { type: string, format: date-time }
+    PlatformSubscriptionRecord:
+      type: object
+      required: [plan, status, source, updatedAt, providerEventAt, cancelAtPeriodEnd]
+      properties:
+        plan: { type: string }
+        status: { type: string }
+        source:
+          type: string
+          enum: [local_record, paddle_webhook]
+        updatedAt: { type: string, format: date-time }
+        providerEventAt: { type: ["string", "null"], format: date-time }
+        currentPeriodEndsAt: { type: ["string", "null"], format: date-time }
+        cancelAtPeriodEnd: { type: boolean }
+    PlatformUserMembership:
+      type: object
+      required: [workspaceId, workspaceName, role, status, isOwner, onboardingComplete, subscription]
+      properties:
+        workspaceId: { type: string }
+        workspaceName: { type: string }
+        role: { type: string, enum: [member, admin] }
+        status: { type: string, enum: [active, suspended] }
+        isOwner: { type: boolean }
+        onboardingComplete: { type: ["boolean", "null"] }
+        subscription:
+          type: ["object", "null"]
+          allOf: [{ $ref: "#/components/schemas/PlatformSubscriptionRecord" }]
+    PlatformUser:
+      type: object
+      required: [id, email, createdAt, accessStatus, suspendedAt, memberships]
+      properties:
+        id: { type: string }
+        email: { type: ["string", "null"] }
+        createdAt: { type: ["string", "null"], format: date-time }
+        accessStatus: { type: string, enum: [active, suspended] }
+        suspendedAt: { type: ["string", "null"], format: date-time }
+        memberships:
+          type: array
+          items: { $ref: "#/components/schemas/PlatformUserMembership" }
+    PlatformUserPage:
+      allOf:
+        - $ref: "#/components/schemas/PlatformPageInfo"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items: { $ref: "#/components/schemas/PlatformUser" }
+    PlatformWorkspace:
+      type: object
+      required: [id, name, createdAt, ownerUserId, ownerEmail, memberCount, billingOwnerWorkspaceId, billingOwnerWorkspaceName, onboardingComplete, companyName, subscription]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        createdAt: { type: string, format: date-time }
+        ownerUserId: { type: string }
+        ownerEmail: { type: ["string", "null"] }
+        memberCount: { type: integer }
+        billingOwnerWorkspaceId: { type: ["string", "null"] }
+        billingOwnerWorkspaceName: { type: ["string", "null"] }
+        onboardingComplete: { type: ["boolean", "null"] }
+        companyName: { type: ["string", "null"] }
+        subscription:
+          type: ["object", "null"]
+          allOf: [{ $ref: "#/components/schemas/PlatformSubscriptionRecord" }]
+    PlatformWorkspacePage:
+      allOf:
+        - $ref: "#/components/schemas/PlatformPageInfo"
+        - type: object
+          required: [items]
+          properties:
+            items:
+              type: array
+              items: { $ref: "#/components/schemas/PlatformWorkspace" }
+    PlatformUserAccessUpdate:
+      type: object
+      required: [action, reason]
+      properties:
+        action: { type: string, enum: [suspend, restore] }
+        reason: { type: string, minLength: 3, maxLength: 500 }
+    PlatformUserAccess:
+      type: object
+      required: [userId, accessStatus, suspendedAt]
+      properties:
+        userId: { type: string }
+        accessStatus: { type: string, enum: [active, suspended] }
+        suspendedAt: { type: ["string", "null"], format: date-time }
+    AdminSettings:
+      type: object
+      required: [adminTimezone]
+      properties:
+        adminTimezone:
+          type: string
+          minLength: 1
+    AdminSettingsInput:
+      type: object
+      required: [adminTimezone]
+      properties:
+        adminTimezone:
+          type: string
+          minLength: 1
+

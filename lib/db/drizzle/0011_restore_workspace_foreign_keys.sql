@@ -1,0 +1,2 @@
+ALTER TABLE "change_impacts" ADD CONSTRAINT "change_impacts_owner_workspace_fk" FOREIGN KEY ("owner_user_id","workspace_id") REFERENCES "public"."vendor_watch_members"("user_id","workspace_id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "service_vendor_dependencies" ADD CONSTRAINT "service_vendor_dependencies_vendor_workspace_fk" FOREIGN KEY ("vendor_id","workspace_id") REFERENCES "public"."vendors"("id","workspace_id") ON DELETE no action ON UPDATE no action;

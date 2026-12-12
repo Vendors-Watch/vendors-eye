@@ -1,0 +1,1 @@
+ALTER TABLE "notification_preferences" ADD COLUMN "analysis_fallback_alerts_enabled" boolean DEFAULT false NOT NULL;

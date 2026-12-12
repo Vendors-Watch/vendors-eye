@@ -1,0 +1,1 @@
+ALTER TABLE "vendor_watch_subscriptions" ADD COLUMN "paddle_subscription_history_reconciled_at" timestamp with time zone;

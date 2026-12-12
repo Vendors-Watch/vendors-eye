@@ -1,0 +1,2 @@
+ALTER TABLE "vendor_watch_invitations" ADD COLUMN "delivery_rejected_at" timestamp with time zone;--> statement-breakpoint
+CREATE INDEX "vendor_watch_invitations_rejected_cleanup_index" ON "vendor_watch_invitations" USING btree ("delivery_rejected_at","id") WHERE "vendor_watch_invitations"."delivery_rejected_at" is not null;

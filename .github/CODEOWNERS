@@ -1,0 +1,5 @@
+# Security-sensitive automation changes should be reviewed by the Vendor Watch
+# maintainers, including Dependabot configuration and GitHub Actions workflows.
+.github/CODEOWNERS @Vendors-Watch/vendor-watch-maintainers
+.github/dependabot.yml @Vendors-Watch/vendor-watch-maintainers
+.github/workflows/* @Vendors-Watch/vendor-watch-maintainers

@@ -1,0 +1,3 @@
+ALTER TABLE "vendor_watch_workspaces" ADD COLUMN "onboarding_reminder_eligible_at" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "vendor_watch_workspaces" ADD COLUMN "onboarding_reminder_sent_at" timestamp with time zone;--> statement-breakpoint
+CREATE INDEX "vendor_watch_workspaces_onboarding_reminder_eligibility_index" ON "vendor_watch_workspaces" USING btree ("onboarding_reminder_eligible_at") WHERE "vendor_watch_workspaces"."onboarding_reminder_eligible_at" is not null and "vendor_watch_workspaces"."onboarding_reminder_sent_at" is null;

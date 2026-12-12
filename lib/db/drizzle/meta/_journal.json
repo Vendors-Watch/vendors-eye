@@ -1,0 +1,300 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1788185413479,
+      "tag": "0000_fast_maggott",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1788203872705,
+      "tag": "0001_medical_sandman",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1788204839935,
+      "tag": "0002_chemical_dust",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1788205075647,
+      "tag": "0003_thin_firedrake",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1788210976519,
+      "tag": "0004_milky_doorman",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1788464284000,
+      "tag": "0005_workspace_admin_data",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1789218421000,
+      "tag": "0006_admin_timezone",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1789767139000,
+      "tag": "0007_analysis_provider_metadata",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1789769041000,
+      "tag": "0008_analysis_recovery_metadata",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1790448171000,
+      "tag": "0009_services_change_impacts",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1790449275000,
+      "tag": "0010_change_impact_history",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1790681609332,
+      "tag": "0011_restore_workspace_foreign_keys",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1790693030771,
+      "tag": "0012_confused_red_skull",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1791047551753,
+      "tag": "0013_kind_selene",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1791065370836,
+      "tag": "0014_invitation_delivery_unknown",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1791363917446,
+      "tag": "0015_invitation_rejection_cleanup",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1791409130516,
+      "tag": "0016_invitation_delivery_attempted",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1791755452596,
+      "tag": "0017_workspace_access_requests",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1791795538410,
+      "tag": "0018_workspace_access_request_alert_outbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1792323254176,
+      "tag": "0019_paddle_workspace_billing",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1792490190714,
+      "tag": "0020_paddle_retired_subscription_ids",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1792490980324,
+      "tag": "0021_paddle_subscription_history_reconciliation",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1792495870787,
+      "tag": "0022_paddle_event_recovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1792927403694,
+      "tag": "0023_faulty_warstar",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1793017847350,
+      "tag": "0024_urgent_alert_delivery_recovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1793187583913,
+      "tag": "0025_urgent_alert_repair_required",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1793915058013,
+      "tag": "0026_pending_paddle_checkouts",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1794565364694,
+      "tag": "0027_provider_status_incidents",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1794872296727,
+      "tag": "0028_jazzy_randall_flagg",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1794905551745,
+      "tag": "0029_wandering_sharon_ventura",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1794910822117,
+      "tag": "0030_coverage_notice_delivery_outbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1794913899157,
+      "tag": "0031_service_provider_model_ids",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1794914973245,
+      "tag": "0032_change_model_id",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1795031466564,
+      "tag": "0033_ai_analysis_attempt_history",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1795035803235,
+      "tag": "0034_plain_cobalt_man",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1795035906014,
+      "tag": "0035_clever_supreme_intelligence",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1795078266793,
+      "tag": "0036_analysis_fallback_alert_retries",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1795534834578,
+      "tag": "0037_workspace_onboarding_reminders",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1795870272061,
+      "tag": "0038_sweet_blonde_phantom",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1795881923359,
+      "tag": "0039_product_announcements",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796207240706,
+      "tag": "0040_platform_user_suspensions",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1796378462274,
+      "tag": "0041_paddle_subscription_canceled_at",
+      "breakpoints": true
+    }
+  ]
+}
