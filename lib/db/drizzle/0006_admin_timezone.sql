@@ -1,0 +1,1 @@
+ALTER TABLE "notification_preferences" ADD COLUMN "admin_timezone" text DEFAULT 'UTC' NOT NULL;

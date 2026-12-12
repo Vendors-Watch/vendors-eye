@@ -1,0 +1,248 @@
+kind = "web"
+previewPath = "/"
+title = "Vendors Eye"
+description = "Vendors Eye is an AI vendor change intelligence dashboard for engineering teams. Monitor pricing, API limits, deprecations, and service-policy changes across critical AI providers, then review evidence-backed risk reports and recommended actions."
+version = "1.0.0"
+id = "artifacts/vendor-watch"
+router = "path"
+
+[[services]]
+name = "web"
+paths = [ "/" ]
+localPort = 24171
+
+[services.development]
+run = "pnpm --filter @workspace/vendor-watch run dev"
+
+[services.production]
+build = [ "pnpm", "--filter", "@workspace/vendor-watch", "run", "build" ]
+serve = "static"
+publicDir = "artifacts/vendor-watch/dist/public"
+
+[[services.production.rewrites]]
+from = "/"
+to = "/index.html"
+
+[[services.production.rewrites]]
+from = "/pricing"
+to = "/pricing/index.html"
+
+[[services.production.rewrites]]
+from = "/pricing/"
+to = "/pricing/index.html"
+
+[[services.production.rewrites]]
+from = "/help"
+to = "/help/index.html"
+
+[[services.production.rewrites]]
+from = "/help/"
+to = "/help/index.html"
+
+[[services.production.rewrites]]
+from = "/contact"
+to = "/contact/index.html"
+
+[[services.production.rewrites]]
+from = "/contact/"
+to = "/contact/index.html"
+
+[[services.production.rewrites]]
+from = "/privacy"
+to = "/privacy/index.html"
+
+[[services.production.rewrites]]
+from = "/privacy/"
+to = "/privacy/index.html"
+
+[[services.production.rewrites]]
+from = "/terms"
+to = "/terms/index.html"
+
+[[services.production.rewrites]]
+from = "/terms/"
+to = "/terms/index.html"
+
+[[services.production.rewrites]]
+from = "/refunds"
+to = "/refunds/index.html"
+
+[[services.production.rewrites]]
+from = "/refunds/"
+to = "/refunds/index.html"
+
+[[services.production.rewrites]]
+from = "/fr"
+to = "/fr/index.html"
+
+[[services.production.rewrites]]
+from = "/fr/"
+to = "/fr/index.html"
+
+[[services.production.rewrites]]
+from = "/fr/pricing"
+to = "/fr/pricing/index.html"
+
+[[services.production.rewrites]]
+from = "/fr/pricing/"
+to = "/fr/pricing/index.html"
+
+[[services.production.rewrites]]
+from = "/fr/help"
+to = "/fr/help/index.html"
+
+[[services.production.rewrites]]
+from = "/fr/help/"
+to = "/fr/help/index.html"
+
+[[services.production.rewrites]]
+from = "/fr/contact"
+to = "/fr/contact/index.html"
+
+[[services.production.rewrites]]
+from = "/fr/contact/"
+to = "/fr/contact/index.html"
+
+[[services.production.rewrites]]
+from = "/fr/privacy"
+to = "/fr/privacy/index.html"
+
+[[services.production.rewrites]]
+from = "/fr/privacy/"
+to = "/fr/privacy/index.html"
+
+[[services.production.rewrites]]
+from = "/fr/terms"
+to = "/fr/terms/index.html"
+
+[[services.production.rewrites]]
+from = "/fr/terms/"
+to = "/fr/terms/index.html"
+
+[[services.production.rewrites]]
+from = "/fr/refunds"
+to = "/fr/refunds/index.html"
+
+[[services.production.rewrites]]
+from = "/fr/refunds/"
+to = "/fr/refunds/index.html"
+
+[[services.production.rewrites]]
+from = "/es"
+to = "/es/index.html"
+
+[[services.production.rewrites]]
+from = "/es/"
+to = "/es/index.html"
+
+[[services.production.rewrites]]
+from = "/es/pricing"
+to = "/es/pricing/index.html"
+
+[[services.production.rewrites]]
+from = "/es/pricing/"
+to = "/es/pricing/index.html"
+
+[[services.production.rewrites]]
+from = "/es/help"
+to = "/es/help/index.html"
+
+[[services.production.rewrites]]
+from = "/es/help/"
+to = "/es/help/index.html"
+
+[[services.production.rewrites]]
+from = "/es/contact"
+to = "/es/contact/index.html"
+
+[[services.production.rewrites]]
+from = "/es/contact/"
+to = "/es/contact/index.html"
+
+[[services.production.rewrites]]
+from = "/es/privacy"
+to = "/es/privacy/index.html"
+
+[[services.production.rewrites]]
+from = "/es/privacy/"
+to = "/es/privacy/index.html"
+
+[[services.production.rewrites]]
+from = "/es/terms"
+to = "/es/terms/index.html"
+
+[[services.production.rewrites]]
+from = "/es/terms/"
+to = "/es/terms/index.html"
+
+[[services.production.rewrites]]
+from = "/es/refunds"
+to = "/es/refunds/index.html"
+
+[[services.production.rewrites]]
+from = "/es/refunds/"
+to = "/es/refunds/index.html"
+
+[[services.production.rewrites]]
+from = "/de"
+to = "/de/index.html"
+
+[[services.production.rewrites]]
+from = "/de/"
+to = "/de/index.html"
+
+[[services.production.rewrites]]
+from = "/de/pricing"
+to = "/de/pricing/index.html"
+
+[[services.production.rewrites]]
+from = "/de/pricing/"
+to = "/de/pricing/index.html"
+
+[[services.production.rewrites]]
+from = "/de/help"
+to = "/de/help/index.html"
+
+[[services.production.rewrites]]
+from = "/de/help/"
+to = "/de/help/index.html"
+
+[[services.production.rewrites]]
+from = "/de/contact"
+to = "/de/contact/index.html"
+
+[[services.production.rewrites]]
+from = "/de/contact/"
+to = "/de/contact/index.html"
+
+[[services.production.rewrites]]
+from = "/de/privacy"
+to = "/de/privacy/index.html"
+
+[[services.production.rewrites]]
+from = "/de/privacy/"
+to = "/de/privacy/index.html"
+
+[[services.production.rewrites]]
+from = "/de/terms"
+to = "/de/terms/index.html"
+
+[[services.production.rewrites]]
+from = "/de/terms/"
+to = "/de/terms/index.html"
+
+[[services.production.rewrites]]
+from = "/de/refunds"
+to = "/de/refunds/index.html"
+
+[[services.production.rewrites]]
+from = "/de/refunds/"
+to = "/de/refunds/index.html"
+
+[[services.production.rewrites]]
+from = "/*"
+to = "/app.html"
+
+[services.env]
+PORT = "24171"
+BASE_PATH = "/"

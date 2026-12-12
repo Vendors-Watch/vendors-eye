@@ -1,0 +1,1 @@
+ALTER TABLE "vendor_watch_subscriptions" ADD COLUMN "canceled_at" timestamp with time zone;

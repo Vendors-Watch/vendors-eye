@@ -1,0 +1,1 @@
+ALTER TABLE "urgent_alert_delivery_recoveries" ADD COLUMN "history_repair_attempt_count" integer DEFAULT 0 NOT NULL;

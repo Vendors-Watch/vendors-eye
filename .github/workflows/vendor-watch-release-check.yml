@@ -1,0 +1,3431 @@
+name: Vendor Watch preview release check
+
+on:
+  # The 15-minute cadence also runs the credential-free browser-cache refresh
+  # canary, detecting hosted runner-image changes without provisioning a preview.
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      release_commit:
+        description: Full commit SHA to provision and test
+        required: false
+        default: ""
+        type: string
+      run_lease_age_monitor:
+        description: Check for and release release-check preview leases older than their 3600-second TTL
+        required: false
+        default: false
+        type: boolean
+      run_provisioner_contract_check:
+        description: Verify the live preview provisioner lease DELETE contract without running browser tests
+        required: false
+        default: false
+        type: boolean
+      run_browser_cache_hit_check:
+        description: Restore the Playwright browser cache on a fresh runner and verify Chromium and Firefox launch without Clerk journeys
+        required: false
+        default: false
+        type: boolean
+      run_browser_cache_refresh_canary:
+        description: Seed the Playwright browser cache and verify an exact fresh-runner restore after a hosted runner-image refresh
+        required: false
+        default: false
+        type: boolean
+      browser_cache_refresh_canary_platforms:
+        description: Comma-separated runner platforms to retry (all by default; use ubuntu-latest, windows-latest, and/or macos-latest)
+        required: false
+        default: all
+        type: string
+  workflow_call:
+    inputs:
+      release_commit:
+        description: Full commit SHA to provision and test
+        required: false
+        default: ""
+        type: string
+      run_lease_age_monitor:
+        description: Check for and release release-check preview leases older than their 3600-second TTL
+        required: false
+        default: false
+        type: boolean
+      run_provisioner_contract_check:
+        description: Verify the live preview provisioner lease DELETE contract without running browser tests
+        required: false
+        default: false
+        type: boolean
+      run_browser_cache_hit_check:
+        description: Restore the Playwright browser cache on a fresh runner and verify Chromium and Firefox launch without Clerk journeys
+        required: false
+        default: false
+        type: boolean
+      run_browser_cache_refresh_canary:
+        description: Seed the Playwright browser cache and verify an exact fresh-runner restore after a hosted runner-image refresh
+        required: false
+        default: false
+        type: boolean
+      browser_cache_refresh_canary_platforms:
+        description: Comma-separated runner platforms to retry (all by default; use ubuntu-latest, windows-latest, and/or macos-latest)
+        required: false
+        default: all
+        type: string
+    secrets:
+      CLERK_SECRET_KEY:
+        required: true
+      DATABASE_URL:
+        required: true
+      REPLIT_PREVIEW_PROVISIONER_TOKEN:
+        required: true
+      VENDOR_WATCH_E2E_ALLOWED_EMAIL:
+        required: true
+      VENDOR_WATCH_E2E_REJECTED_EMAIL:
+        required: true
+      VENDOR_WATCH_E2E_ONBOARDING_EMAIL:
+        required: true
+      VENDOR_WATCH_E2E_EXPIRED_EMAIL:
+        required: true
+      VENDOR_WATCH_E2E_ADMIN_EMAIL:
+        required: true
+      VENDOR_WATCH_E2E_MEMBER_EMAIL:
+        required: true
+      VENDOR_WATCH_ALLOWED_CLERK_USER_IDS:
+        required: true
+      VENDOR_WATCH_ADMIN_CLERK_USER_IDS:
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  PREVIEW_LEASE_CLEANUP_MAX_ATTEMPTS: 3
+  PREVIEW_LEASE_CLEANUP_RETRY_DELAY_MS: 5000
+  RELEASE_COMMIT_PATTERN: ^[0-9a-f]{40}$
+
+concurrency:
+  group: vendor-watch-preview-release-check
+  cancel-in-progress: false
+
+jobs:
+  browser-cache-refresh-platform-preflight:
+    if: ${{ github.event_name == 'schedule' || inputs.run_browser_cache_refresh_canary == true }}
+    name: Validate browser-cache canary platforms
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      platforms: ${{ steps.validate-platforms.outputs.platforms }}
+    env:
+      CANARY_PLATFORMS: ${{ inputs.browser_cache_refresh_canary_platforms }}
+    steps:
+      - name: Validate browser-cache canary platform selection
+        id: validate-platforms
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from "node:fs";
+
+          const acceptedPlatforms = [
+            "ubuntu-latest",
+            "windows-latest",
+            "macos-latest",
+          ];
+          const acceptedPlatformList = acceptedPlatforms
+            .map((platform) => `\`${platform}\``)
+            .join(", ");
+          const summaryPath = process.env.GITHUB_STEP_SUMMARY?.trim();
+          const appendSummary = (content) => {
+            if (summaryPath) appendFileSync(summaryPath, `${content}\n`);
+          };
+          const selection =
+            process.env.EVENT_NAME === "schedule"
+              ? "all"
+              : (process.env.CANARY_PLATFORMS ?? "");
+          const trimmedSelection = selection.trim();
+          const tokens = trimmedSelection
+            .split(",")
+            .map((platform) => platform.trim());
+          const isAllSelection = trimmedSelection.toLowerCase() === "all";
+          const hasEmptyPlatform = tokens.some((platform) => platform.length === 0);
+          const hasUnknownPlatform = tokens.some(
+            (platform) => !acceptedPlatforms.includes(platform),
+          );
+          const hasDuplicatePlatform =
+            new Set(tokens).size !== tokens.length;
+
+          if (
+            trimmedSelection.length === 0 ||
+            (!isAllSelection &&
+              (hasEmptyPlatform || hasUnknownPlatform || hasDuplicatePlatform)) ||
+            (isAllSelection && tokens.length !== 1)
+          ) {
+            appendSummary(
+              [
+                "## Browser-cache canary platform selection failed",
+                "",
+                "The browser-cache canary did not start because its platform selection is invalid.",
+                "",
+                `Accepted runner labels: ${acceptedPlatformList}.`,
+                "",
+                "Use `all` or a comma-separated list of accepted runner labels, with no duplicates or empty entries.",
+                "",
+                "The submitted platform selection is omitted from this summary.",
+              ].join("\n"),
+            );
+            throw new Error(
+              "Invalid browser-cache canary platform selection. Use all or a comma-separated list of accepted runner labels, with no duplicates or empty entries.",
+            );
+          }
+
+          const platforms = isAllSelection ? acceptedPlatforms : tokens;
+          const outputPath = process.env.GITHUB_OUTPUT?.trim();
+          if (!outputPath) {
+            throw new Error("GITHUB_OUTPUT is not configured.");
+          }
+          appendFileSync(outputPath, `platforms=${platforms.join(",")}\n`);
+          console.log("Browser-cache canary platform selection is valid.");
+          NODE
+
+  browser-cache-refresh-preflight-warning:
+    if: ${{ always() && github.event_name == 'schedule' && needs.browser-cache-refresh-platform-preflight.result == 'failure' }}
+    needs:
+      - browser-cache-refresh-platform-preflight
+    name: Warn when scheduled canary preflight blocks status collection
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Warn when scheduled canary preflight blocks status collection
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::warning title=Scheduled browser-cache canary status unavailable::Platform preflight failed, so scheduled browser-cache canary status collection did not run."
+          {
+            echo "## Scheduled browser-cache canary status unavailable"
+            echo
+            echo "Platform preflight failed, so scheduled browser-cache canary status collection did not run."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Record safe preflight-blocked canary attempt
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/vendor-watch-browser-cache-canary-preflight-blocked"
+          jq -n \
+            --arg recorded_at "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" \
+            --arg run_url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            '{
+              schema_version: 1,
+              outcome: "blocked",
+              reason: "platform_preflight",
+              recorded_at: $recorded_at,
+              run_url: $run_url
+            }' \
+            > "$RUNNER_TEMP/vendor-watch-browser-cache-canary-preflight-blocked/status.json"
+
+      - name: Publish preflight-blocked canary attempt
+        id: publish-preflight-blocked
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vendor-watch-browser-cache-canary-preflight-blocked
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+          path: ${{ runner.temp }}/vendor-watch-browser-cache-canary-preflight-blocked/status.json
+
+      - name: Preserve blocked preflight record in the run log
+        if: ${{ always() && steps.publish-preflight-blocked.outcome == 'failure' }}
+        env:
+          PREFLIGHT_STATUS_JSON: ${{ runner.temp }}/vendor-watch-browser-cache-canary-preflight-blocked/status.json
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected_run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          if ! jq -e \
+            --arg expected_run_url "$expected_run_url" \
+            '
+              .schema_version == 1 and
+              .outcome == "blocked" and
+              .reason == "platform_preflight" and
+              (.recorded_at | type == "string" and
+                test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and
+              .run_url == $expected_run_url
+            ' "$PREFLIGHT_STATUS_JSON" >/dev/null 2>&1; then
+            echo "::warning title=Blocked preflight fallback unavailable::The blocked preflight record could not be verified for safe run-log recovery."
+            exit 0
+          fi
+
+          safe_record="$(jq -c '{
+            schema_version,
+            outcome,
+            reason,
+            recorded_at,
+            run_url
+          }' "$PREFLIGHT_STATUS_JSON")"
+          printf 'VENDOR_WATCH_CANARY_PREFLIGHT_FALLBACK_V1 %s\n' "$safe_record"
+
+      - name: Warn when scheduled preflight record publication fails
+        if: ${{ always() && steps.publish-preflight-blocked.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::warning title=Scheduled browser-cache canary preflight record publication failed::The blocked preflight artifact could not be uploaded; later status summaries will check the validated workflow-log fallback."
+          {
+            echo "## Scheduled browser-cache canary preflight record publication failed"
+            echo
+            echo "The blocked preflight artifact could not be uploaded; later status summaries will check the validated workflow-log fallback."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  cleanup-config-preflight:
+    if: ${{ github.event_name == 'schedule' || inputs.run_lease_age_monitor == true }}
+    name: Validate preview cleanup configuration
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PROVISIONER_URL: ${{ vars.REPLIT_PREVIEW_PROVISIONER_URL }}
+      PROVISIONER_TOKEN: ${{ secrets.REPLIT_PREVIEW_PROVISIONER_TOKEN }}
+      LEASE_PURPOSE: vendor-watch-release-check
+      LEASE_TTL_SECONDS: 3600
+    steps:
+      - name: Check out workflow scripts
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Validate scheduled cleanup configuration
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const summaryFile = await import("node:fs");
+          const { loadCleanupConfig } = await import(
+            "./.github/workflows/vendor-watch-cleanup-config.mjs"
+          );
+          const appendSummary = (content) => {
+            const summaryPath = process.env.GITHUB_STEP_SUMMARY?.trim();
+            if (summaryPath) {
+              summaryFile.appendFileSync(summaryPath, `${content}\n`);
+            }
+          };
+
+          try {
+            loadCleanupConfig();
+          } catch (error) {
+            appendSummary(
+              [
+                "## Preview lease cleanup configuration preflight failed",
+                "",
+                "The scheduled stale-lease cleanup configuration is invalid and must be repaired before cleanup can run.",
+                "",
+                "Review the provisioner URL, token, lease settings, and cleanup retry settings.",
+                "",
+                "Credentials, preview URLs, and raw configuration values are omitted from this summary.",
+              ].join("\n"),
+            );
+            throw error;
+          }
+
+          appendSummary(
+            [
+              "## Preview lease cleanup configuration preflight passed",
+              "",
+              "The scheduled stale-lease cleanup configuration is valid and ready to use.",
+              "",
+              "Credentials, preview URLs, and raw configuration values are omitted from this summary.",
+            ].join("\n"),
+          );
+          console.log("Preview lease cleanup configuration preflight passed.");
+          NODE
+
+  lease-age-monitor:
+    if: ${{ github.event_name == 'schedule' || inputs.run_lease_age_monitor == true }}
+    needs: cleanup-config-preflight
+    name: Release stale preview leases
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PROVISIONER_URL: ${{ vars.REPLIT_PREVIEW_PROVISIONER_URL }}
+      PROVISIONER_TOKEN: ${{ secrets.REPLIT_PREVIEW_PROVISIONER_TOKEN }}
+      LEASE_PURPOSE: vendor-watch-release-check
+      LEASE_TTL_SECONDS: 3600
+    steps:
+      - name: Check out workflow scripts
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Release confirmed orphaned preview leases
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const summaryFile = await import("node:fs");
+          const { loadCleanupConfig } = await import(
+            "./.github/workflows/vendor-watch-cleanup-config.mjs"
+          );
+          const appendSummary = (content) => {
+            const summaryPath = process.env.GITHUB_STEP_SUMMARY?.trim();
+            if (summaryPath) {
+              summaryFile.appendFileSync(summaryPath, `${content}\n`);
+            }
+          };
+
+          let provisioner;
+          let provisionerHost;
+          let provisionerToken;
+          let purpose;
+          let ttlSeconds;
+          let maxAttempts;
+          let retryDelayMs;
+          try {
+            ({
+              provisioner,
+              provisionerHost,
+              provisionerToken,
+              purpose,
+              ttlSeconds,
+              maxAttempts,
+              retryDelayMs,
+            } = loadCleanupConfig());
+          } catch (error) {
+            appendSummary(
+              [
+                "## Preview lease cleanup configuration failure",
+                "",
+                "The scheduled stale-lease cleanup could not start because its provisioner configuration is invalid.",
+                "",
+                "Review the scheduled job's provisioner URL, token, and cleanup retry settings.",
+                "",
+                "Credentials, preview URLs, and raw configuration values are omitted from this summary.",
+              ].join("\n"),
+            );
+            throw error;
+          }
+
+          const listUrl = new URL("/v1/preview-leases", provisioner);
+          listUrl.searchParams.set("purpose", purpose);
+          const listMaxAttempts = 3;
+          const listRetryDelayMs = 5_000;
+          let response;
+          for (let attempt = 1; attempt <= listMaxAttempts; attempt += 1) {
+            try {
+              response = await fetch(listUrl, {
+                method: "GET",
+                headers: {
+                  Accept: "application/json",
+                  Authorization: `Bearer ${provisionerToken}`,
+                },
+                signal: AbortSignal.timeout(30_000),
+              });
+              break;
+            } catch {
+              if (attempt === listMaxAttempts) {
+                throw new Error("Preview lease age check could not reach the provisioner.");
+              }
+              console.log(
+                `Preview lease age check attempt ${attempt} encountered a transient network error; retrying.`,
+              );
+              await new Promise((resolve) => setTimeout(resolve, listRetryDelayMs));
+            }
+          }
+          if (!response) {
+            throw new Error("Preview lease age check could not reach the provisioner.");
+          }
+          if (!response.ok) {
+            throw new Error(`Preview lease age check returned HTTP ${response.status}.`);
+          }
+
+          let payload;
+          try {
+            payload = await response.json();
+          } catch {
+            throw new Error("Preview lease age check returned invalid JSON.");
+          }
+          const leases = Array.isArray(payload)
+            ? payload
+            : Array.isArray(payload?.leases)
+              ? payload.leases
+              : null;
+          if (!leases) {
+            throw new Error("Preview lease age check returned no lease list.");
+          }
+
+          const safeText = (value) =>
+            typeof value === "string" && value.length > 0 && /^[\x20-\x7e]+$/.test(value)
+              ? value
+              : undefined;
+          const staleLeases = [];
+          for (const lease of leases) {
+            if (!lease || lease.purpose !== purpose) continue;
+            const leaseId = safeText(lease.lease_id);
+            const createdAt = safeText(lease.created_at);
+            const createdAtMs = createdAt ? Date.parse(createdAt) : Number.NaN;
+            if (!leaseId || !createdAt || !Number.isFinite(createdAtMs)) {
+              throw new Error("Preview lease age check returned an invalid lease record.");
+            }
+
+            const ageSeconds = Math.max(0, Math.floor((Date.now() - createdAtMs) / 1000));
+            if (ageSeconds <= ttlSeconds) continue;
+
+            const metadata = {
+              provisioner_host: provisionerHost,
+              purpose,
+              repository: safeText(lease.repository),
+              commit_sha: safeText(lease.commit_sha),
+              github_run_id: safeText(lease.github_run_id),
+              created_at: createdAt,
+              expires_at: safeText(lease.expires_at),
+            };
+            staleLeases.push({
+              lease_id: leaseId,
+              age_seconds: ageSeconds,
+              metadata: Object.fromEntries(
+                Object.entries(metadata).filter(([, value]) => value !== undefined),
+              ),
+            });
+          }
+
+          const requestHeaders = () => ({
+            Accept: "application/json",
+            Authorization: `Bearer ${provisionerToken}`,
+          });
+
+          const releaseLease = async (
+            leaseId,
+            fetcher = fetch,
+            wait = (milliseconds) =>
+              new Promise((resolve) => setTimeout(resolve, milliseconds)),
+          ) => {
+            const cleanupUrl = new URL(
+              `/v1/preview-leases/${encodeURIComponent(leaseId)}`,
+              provisioner,
+            );
+
+            for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+              let response;
+              try {
+                response = await fetcher(cleanupUrl, {
+                  method: "DELETE",
+                  headers: requestHeaders(),
+                  signal: AbortSignal.timeout(30_000),
+                });
+              } catch {
+                if (attempt === maxAttempts) {
+                  throw new Error("Preview lease cleanup failed after transient network errors.");
+                }
+                console.log(
+                  `Preview lease cleanup attempt ${attempt} encountered a transient network error; retrying.`,
+                );
+                await wait(retryDelayMs);
+                continue;
+              }
+
+              if (response.ok || response.status === 404) {
+                return { status: response.status, attempts: attempt };
+              }
+
+              if (response.status >= 500 && response.status <= 599) {
+                if (attempt === maxAttempts) {
+                  throw new Error(
+                    `Preview lease cleanup returned HTTP ${response.status} after ${maxAttempts} attempts.`,
+                  );
+                }
+                console.log(
+                  `Preview lease cleanup attempt ${attempt} returned HTTP ${response.status}; retrying.`,
+                );
+                await wait(retryDelayMs);
+                continue;
+              }
+
+              throw new Error(`Preview lease cleanup returned HTTP ${response.status}.`);
+            }
+
+            throw new Error("Preview lease cleanup did not return a response.");
+          };
+
+          if (staleLeases.length === 0) {
+            console.log(
+              `Preview lease cleanup passed: no ${purpose} lease exceeded ${ttlSeconds} seconds.`,
+            );
+            process.exit(0);
+          }
+
+          console.log(
+            `Found ${staleLeases.length} release-check preview lease(s) older than the ${ttlSeconds}-second TTL.`,
+          );
+          for (const lease of staleLeases) {
+            console.error(JSON.stringify(lease));
+          }
+
+          const failures = [];
+          for (const lease of staleLeases) {
+            console.log(
+              `Attempting release of stale ${purpose} lease ${lease.lease_id} (${lease.age_seconds} seconds old).`,
+            );
+            try {
+              const released = await releaseLease(lease.lease_id);
+              const outcome = released.status === 404 ? "already expired" : "released";
+              console.log(
+                `Release attempt for lease ${lease.lease_id}: ${outcome} (HTTP ${released.status}, ${released.attempts} attempt(s)).`,
+              );
+            } catch (error) {
+              const message =
+                error instanceof Error ? error.message : "unknown cleanup failure";
+              console.error(
+                `Release attempt for lease ${lease.lease_id} failed: ${message}`,
+              );
+              const status = message.match(/\bHTTP (\d{3})\b/)?.[1];
+              failures.push({
+                leaseId: lease.lease_id,
+                category: status ? `HTTP ${status}` : "network error",
+              });
+            }
+          }
+
+          if (failures.length > 0) {
+            appendSummary(
+              [
+                "## Preview lease cleanup failures",
+                "",
+                "The scheduled stale-lease cleanup could not release these previews:",
+                "",
+                ...failures.map(
+                  ({ leaseId, category }) => `- \`${leaseId}\`: ${category}`,
+                ),
+              ].join("\n"),
+            );
+            throw new Error(
+              `Failed to release ${failures.length} orphaned release-check preview lease(s).`,
+            );
+          }
+
+          console.log(
+            `Preview lease cleanup passed: attempted release of ${staleLeases.length} orphaned ${purpose} lease(s).`,
+          );
+          NODE
+
+  provisioner-contract:
+    if: ${{ inputs.run_provisioner_contract_check == true }}
+    name: Preview provisioner contract check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CONTRACT_COMMIT: ${{ inputs.release_commit || github.sha }}
+      PROVISIONER_URL: ${{ vars.REPLIT_PREVIEW_PROVISIONER_URL }}
+      PROVISIONER_TOKEN: ${{ secrets.REPLIT_PREVIEW_PROVISIONER_TOKEN }}
+      RUN_ID: ${{ github.run_id }}
+      REPOSITORY: ${{ github.repository }}
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+
+      - name: Run live preview provisioner contract check
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const required = (name) => {
+            const value = process.env[name]?.trim();
+            if (!value) throw new Error(`${name} is not configured.`);
+            return value;
+          };
+
+          const isReplitHost = (hostname) => {
+            const host = hostname.toLowerCase();
+            return host.endsWith(".replit.dev") ||
+              host.endsWith(".replit.app") ||
+              host.endsWith(".repl.co");
+          };
+
+          const provisioner = new URL(required("PROVISIONER_URL"));
+          if (
+            provisioner.protocol !== "https:" ||
+            provisioner.username ||
+            provisioner.password ||
+            provisioner.search ||
+            provisioner.hash ||
+            !isReplitHost(provisioner.hostname)
+          ) {
+            throw new Error("PROVISIONER_URL must be a credential-free HTTPS Replit URL.");
+          }
+
+          const releaseCommitPattern = required("RELEASE_COMMIT_PATTERN");
+          const commit = required("CONTRACT_COMMIT").toLowerCase();
+          if (!new RegExp(releaseCommitPattern, "i").test(commit)) {
+            throw new Error("CONTRACT_COMMIT must be a full 40-character commit SHA.");
+          }
+
+          const previewOrigin = (value) => {
+            const origin = new URL(value);
+            const host = origin.hostname.toLowerCase();
+            if (
+              origin.protocol !== "https:" ||
+              origin.username ||
+              origin.password ||
+              origin.search ||
+              origin.hash ||
+              (!host.endsWith(".replit.dev") && !host.endsWith(".repl.co"))
+            ) {
+              throw new Error("The provisioner must return an HTTPS development preview origin.");
+            }
+            return origin;
+          };
+
+          const requestHeaders = () => ({
+            Accept: "application/json",
+            Authorization: `Bearer ${required("PROVISIONER_TOKEN")}`,
+          });
+
+          const releaseLease = async (
+            leaseId,
+            fetcher = fetch,
+            wait = (milliseconds) =>
+              new Promise((resolve) => setTimeout(resolve, milliseconds)),
+          ) => {
+            const cleanupUrl = new URL(
+              `/v1/preview-leases/${encodeURIComponent(leaseId)}`,
+              provisioner,
+            );
+            const maxAttempts = 3;
+
+            for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+              let response;
+              try {
+                response = await fetcher(cleanupUrl, {
+                  method: "DELETE",
+                  headers: requestHeaders(),
+                  signal: AbortSignal.timeout(30_000),
+                });
+              } catch {
+                if (attempt === maxAttempts) {
+                  throw new Error("Preview lease cleanup failed after transient network errors.");
+                }
+                await wait(5_000);
+                continue;
+              }
+
+              if (response.ok || response.status === 404) {
+                return { status: response.status, attempts: attempt };
+              }
+
+              if (response.status >= 500 && response.status <= 599) {
+                if (attempt === maxAttempts) {
+                  throw new Error(
+                    `Preview lease cleanup returned HTTP ${response.status} after ${maxAttempts} attempts.`,
+                  );
+                }
+                await wait(5_000);
+                continue;
+              }
+
+              throw new Error(`Preview lease cleanup returned HTTP ${response.status}.`);
+            }
+
+            throw new Error("Preview lease cleanup did not return a response.");
+          };
+
+          let leaseId;
+          let successfullyReleased = false;
+          try {
+            const provisionResponse = await fetch(
+              new URL("/v1/preview-leases", provisioner),
+              {
+                method: "POST",
+                headers: {
+                  ...requestHeaders(),
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({
+                  repository: required("REPOSITORY"),
+                  commit_sha: commit,
+                  github_run_id: required("RUN_ID"),
+                  purpose: "vendor-watch-provisioner-contract-check",
+                  lease_ttl_seconds: 300,
+                }),
+                signal: AbortSignal.timeout(30_000),
+              },
+            );
+            if (!provisionResponse.ok) {
+              throw new Error(`Preview provisioner returned HTTP ${provisionResponse.status}.`);
+            }
+
+            const lease = await provisionResponse.json();
+            leaseId = typeof lease?.lease_id === "string" ? lease.lease_id.trim() : "";
+            if (!leaseId) throw new Error("Preview provisioner returned a lease without an ID.");
+            if (
+              typeof lease?.commit_sha !== "string" ||
+              lease.commit_sha.trim().toLowerCase() !== commit
+            ) {
+              throw new Error("Preview provisioner did not confirm the requested commit.");
+            }
+            previewOrigin(lease.origin);
+
+            const released = await releaseLease(leaseId);
+            if (released.status < 200 || released.status >= 300) {
+              throw new Error(
+                `Expected the live lease release to succeed, received HTTP ${released.status}.`,
+              );
+            }
+            successfullyReleased = true;
+
+            const expired = await releaseLease(leaseId);
+            if (expired.status !== 404) {
+              throw new Error(
+                `Expected an already-released lease to return HTTP 404, received HTTP ${expired.status}.`,
+              );
+            }
+
+            const transientStatuses = [503, 502, 204];
+            let transientCalls = 0;
+            const transient = await releaseLease(
+              "synthetic-transient-lease",
+              async () =>
+                new Response(null, {
+                  status: transientStatuses[Math.min(transientCalls++, transientStatuses.length - 1)],
+                }),
+              async () => {},
+            );
+            if (transient.status !== 204 || transient.attempts !== 3 || transientCalls !== 3) {
+              throw new Error("HTTP 5xx cleanup retries did not behave as expected.");
+            }
+
+            let nonRetryableCalls = 0;
+            try {
+              await releaseLease(
+                "synthetic-non-retryable-lease",
+                async () => {
+                  nonRetryableCalls += 1;
+                  return new Response(null, { status: 401 });
+                },
+                async () => {},
+              );
+              throw new Error("HTTP 401 cleanup unexpectedly succeeded.");
+            } catch (error) {
+              if (
+                !(error instanceof Error) ||
+                !error.message.includes("HTTP 401") ||
+                nonRetryableCalls !== 1
+              ) {
+                throw error;
+              }
+            }
+          } finally {
+            if (leaseId && !successfullyReleased) {
+              await releaseLease(leaseId);
+            }
+          }
+
+          console.log(
+            "Preview provisioner contract check passed: live release and expiry handling, 5xx retries, and non-retryable status rejection.",
+          );
+          NODE
+
+  browser-cache-hit:
+    if: ${{ inputs.run_browser_cache_hit_check == true }}
+    name: Playwright cache-hit browser launch check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        id: checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+
+      - name: Set up pnpm
+        id: pnpm-setup
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        id: node-setup
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        id: workspace-dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Summarize unavailable fresh-runner cache status after early setup failure
+        if: ${{ always() && (steps.checkout.outcome == 'failure' || steps.pnpm-setup.outcome == 'failure' || steps.node-setup.outcome == 'failure' || steps.workspace-dependencies.outcome == 'failure') }}
+        env:
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+          PNPM_SETUP_OUTCOME: ${{ steps.pnpm-setup.outcome }}
+          NODE_SETUP_OUTCOME: ${{ steps.node-setup.outcome }}
+          WORKSPACE_DEPENDENCIES_OUTCOME: ${{ steps.workspace-dependencies.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$CHECKOUT_OUTCOME" == "failure" ]]; then
+            failure_reason="source checkout failed before Playwright cache resolution."
+          elif [[ "$PNPM_SETUP_OUTCOME" == "failure" ]]; then
+            failure_reason="pnpm setup failed before Playwright cache resolution."
+          elif [[ "$NODE_SETUP_OUTCOME" == "failure" ]]; then
+            failure_reason="Node.js setup failed before Playwright cache resolution."
+          elif [[ "$WORKSPACE_DEPENDENCIES_OUTCOME" == "failure" ]]; then
+            failure_reason="workspace dependency installation failed before Playwright cache resolution."
+          else
+            echo "Expected checkout, pnpm, Node.js, or workspace dependency installation to fail." >&2
+            exit 1
+          fi
+          {
+            echo "## Fresh-runner Playwright browser cache"
+            printf 'Cache check unavailable: %s\n' "$failure_reason"
+            echo "The fresh-runner cache could not be checked, so no cache hit or miss was determined."
+            echo
+            echo "Credentials and raw runner metadata are omitted from this summary."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Resolve Playwright browser cache key
+        id: playwright
+        shell: bash
+        run: |
+          set -euo pipefail
+          playwright_version="$(
+            pnpm --filter @workspace/vendor-watch exec playwright --version \
+              | awk '{ print $2 }'
+          )"
+          if [[ -z "$playwright_version" ]]; then
+            echo "::error title=Playwright version unavailable::Could not resolve the installed Playwright version for browser caching."
+            exit 1
+          fi
+          echo "version=$playwright_version" >> "$GITHUB_OUTPUT"
+          echo "runner_image_os=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "runner_image_version=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "runner_image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Playwright browser cache
+        id: playwright-cache
+        uses: actions/cache/restore@6849a6489940f00c2f30c0fb92c6274307ccb58a # v4.1.2
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browsers-verified-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.runner_image }}-${{ steps.playwright.outputs.version }}
+
+      - name: Summarize Playwright version-resolution failure
+        if: ${{ always() && steps.playwright.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Fresh-runner Playwright browser cache"
+            echo "Cache check unavailable: Playwright version resolution failed."
+            echo
+            echo "The fresh-runner cache could not be checked, so no cache hit or miss was determined."
+            echo
+            echo "Credentials, preview URLs, and raw configuration values are omitted from this summary."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Summarize Playwright cache-restore failure
+        if: ${{ always() && steps.playwright.outcome == 'success' && steps.playwright-cache.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Fresh-runner Playwright browser cache"
+            echo "Cache check unavailable: Playwright browser cache restore failed."
+            echo
+            echo "The fresh-runner cache could not be checked, so no cache hit or miss was determined."
+            echo
+            echo "Credentials, preview URLs, and raw configuration values are omitted from this summary."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Summarize fresh-runner Playwright browser cache
+        if: ${{ always() && steps.playwright.outcome == 'success' && steps.playwright-cache.outcome == 'success' }}
+        env:
+          PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
+          PLAYWRIGHT_VERSION: ${{ steps.playwright.outputs.version }}
+          RUNNER_OS: ${{ runner.os }}
+          RUNNER_ARCH: ${{ runner.arch }}
+          RUNNER_IMAGE_OS: ${{ steps.playwright.outputs.runner_image_os }}
+          RUNNER_IMAGE_VERSION: ${{ steps.playwright.outputs.runner_image_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Fresh-runner Playwright browser cache"
+            if [[ "$PLAYWRIGHT_CACHE_HIT" == "true" ]]; then
+              echo "Cache hit: restored Playwright browsers from the cache."
+            else
+              echo "Cache miss: the opt-in check stops instead of downloading browsers."
+              echo
+              echo "Cache key components:"
+              printf -- "- Playwright version: \`%s\`\n" "$PLAYWRIGHT_VERSION"
+              printf -- "- Runner OS: \`%s\`\n" "$RUNNER_OS"
+              printf -- "- Runner architecture: \`%s\`\n" "$RUNNER_ARCH"
+              printf -- "- Runner image OS: \`%s\`\n" "$RUNNER_IMAGE_OS"
+              printf -- "- Runner image version: \`%s\`\n" "$RUNNER_IMAGE_VERSION"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Require a restored Playwright browser cache
+        if: ${{ steps.playwright.outcome == 'success' && steps.playwright-cache.outcome == 'success' && steps.playwright-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::error title=Playwright browser cache miss::This opt-in check requires an exact cache hit from a previous release-check run. Run the regular release check once to populate the cache, then retry this check on a fresh runner."
+          exit 1
+
+      - name: Install Playwright host dependencies for restored browsers
+        id: browser-host-dependencies
+        if: ${{ steps.playwright.outcome == 'success' && steps.playwright-cache.outcome == 'success' && steps.playwright-cache.outputs.cache-hit == 'true' }}
+        run: |
+          set -o pipefail
+          if ! pnpm --filter @workspace/vendor-watch exec playwright install-deps chromium firefox \
+            2>&1 | tee "$RUNNER_TEMP/vendor-watch-browser-host-dependencies.log"; then
+            echo "::error title=Restored Playwright host dependency installation failed::Native runner libraries could not be installed for the restored browser cache. Browser binaries were restored separately and were not downloaded by this check."
+            exit 1
+          fi
+
+      - name: Summarize restored browser host dependency installation failure
+        if: ${{ always() && steps.browser-host-dependencies.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Restored Playwright host dependency installation failure"
+            echo "Native runner libraries could not be installed for the restored browser cache."
+            echo
+            echo "This failure occurred during host-dependency installation, after browser binaries were restored. This setup path did not download browser binaries."
+            echo
+            echo "The host-dependency installation step log contains the installation output."
+            echo
+            echo "Credentials, preview URLs, and raw runner metadata are omitted from this summary."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke-test restored Chromium and Firefox launches
+        id: browser-smoke
+        if: ${{ steps.playwright.outcome == 'success' && steps.playwright-cache.outcome == 'success' && steps.playwright-cache.outputs.cache-hit == 'true' && steps.browser-host-dependencies.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          if ! pnpm --filter @workspace/vendor-watch run test:e2e:smoke-browsers \
+            2>&1 | tee "$RUNNER_TEMP/vendor-watch-browser-cache-hit-smoke.log"; then
+            echo "::error title=Restored Playwright browser launch failed::Chromium or Firefox could not launch from the restored cache. The cache may be incomplete or runner host dependencies may be missing."
+            exit 1
+          fi
+
+      - name: Summarize restored browser launch failure
+        if: ${{ always() && steps.browser-smoke.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Restored Playwright browser launch failure"
+            echo "Chromium or Firefox could not launch from the restored cache."
+            echo
+            echo "The restored browser cache may be incomplete, or runner host dependencies may be missing. The cache-hit check did not download browser binaries."
+            echo
+            echo "The smoke-test step log contains the browser launch output."
+            echo
+            echo "Credentials, preview URLs, and raw configuration values are omitted from this summary."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  browser-cache-refresh-seed:
+    if: ${{ needs.browser-cache-refresh-platform-preflight.result == 'success' && (github.event_name == 'schedule' || (inputs.run_browser_cache_refresh_canary == true && contains(format(',{0},', needs.browser-cache-refresh-platform-preflight.outputs.platforms), format(',{0},', matrix.runner)))) }}
+    needs: browser-cache-refresh-platform-preflight
+    name: Seed Playwright cache after runner-image refresh (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        id: checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+
+      - name: Set up pnpm
+        id: pnpm-setup
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        id: node-setup
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        id: workspace-dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Summarize unavailable Playwright cache status before browser-cache seeding
+        if: ${{ always() && (steps.checkout.outcome == 'failure' || steps.pnpm-setup.outcome == 'failure' || steps.node-setup.outcome == 'failure' || steps.workspace-dependencies.outcome == 'failure' || steps.playwright.outcome == 'failure' || steps.browser-install.outcome == 'failure' || steps.browser-host-dependencies.outcome == 'failure' || steps.browser-smoke.outcome == 'failure') }}
+        env:
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+          PNPM_SETUP_OUTCOME: ${{ steps.pnpm-setup.outcome }}
+          NODE_SETUP_OUTCOME: ${{ steps.node-setup.outcome }}
+          WORKSPACE_DEPENDENCIES_OUTCOME: ${{ steps.workspace-dependencies.outcome }}
+          PLAYWRIGHT_OUTCOME: ${{ steps.playwright.outcome }}
+          BROWSER_INSTALL_OUTCOME: ${{ steps.browser-install.outcome }}
+          BROWSER_HOST_DEPENDENCIES_OUTCOME: ${{ steps.browser-host-dependencies.outcome }}
+          BROWSER_SMOKE_OUTCOME: ${{ steps.browser-smoke.outcome }}
+          RUNNER_PLATFORM: ${{ matrix.runner }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$CHECKOUT_OUTCOME" == "failure" ]]; then
+            failure_code="checkout"
+            failure_reason="source checkout failed before Playwright cache resolution."
+          elif [[ "$PNPM_SETUP_OUTCOME" == "failure" ]]; then
+            failure_code="pnpm_setup"
+            failure_reason="pnpm setup failed before Playwright cache resolution."
+          elif [[ "$NODE_SETUP_OUTCOME" == "failure" ]]; then
+            failure_code="node_setup"
+            failure_reason="Node.js setup failed before Playwright cache resolution."
+          elif [[ "$WORKSPACE_DEPENDENCIES_OUTCOME" == "failure" ]]; then
+            failure_code="workspace_dependencies"
+            failure_reason="workspace dependency installation failed before Playwright cache resolution."
+          elif [[ "$PLAYWRIGHT_OUTCOME" == "failure" ]]; then
+            failure_code="cache_key_resolution"
+            failure_reason="Playwright browser cache key resolution failed."
+          elif [[ "$BROWSER_INSTALL_OUTCOME" == "failure" ]]; then
+            failure_code="browser_installation"
+            failure_reason="Chromium and Firefox browser installation failed."
+          elif [[ "$BROWSER_HOST_DEPENDENCIES_OUTCOME" == "failure" ]]; then
+            failure_code="host_dependency_installation"
+            failure_reason="Playwright host dependency installation failed."
+          elif [[ "$BROWSER_SMOKE_OUTCOME" == "failure" ]]; then
+            failure_code="browser_smoke_test"
+            failure_reason="Chromium or Firefox browser smoke test failed."
+          else
+            echo "Expected a browser-cache seed setup step to fail." >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/vendor-watch-browser-cache-seed-failure"
+          printf '{"schema_version":1,"runner_platform":"%s","reason":"%s"}\n' \
+            "$RUNNER_PLATFORM" "$failure_code" \
+            > "$RUNNER_TEMP/vendor-watch-browser-cache-seed-failure/status.json"
+          {
+            echo "## Playwright browser cache refresh canary"
+            echo "Cache seeding unavailable: $failure_reason"
+            echo "The scheduled cache seed could not determine a cache hit or miss."
+            echo
+            echo "Credentials and raw runner metadata are omitted from this summary."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish safe browser-cache seed failure
+        if: ${{ always() && (steps.checkout.outcome == 'failure' || steps.pnpm-setup.outcome == 'failure' || steps.node-setup.outcome == 'failure' || steps.workspace-dependencies.outcome == 'failure' || steps.playwright.outcome == 'failure' || steps.browser-install.outcome == 'failure' || steps.browser-host-dependencies.outcome == 'failure' || steps.browser-smoke.outcome == 'failure') }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vendor-watch-browser-cache-canary-seed-failure-${{ matrix.runner }}
+          if-no-files-found: error
+          retention-days: 30
+          path: ${{ runner.temp }}/vendor-watch-browser-cache-seed-failure/status.json
+
+      - name: Resolve Playwright browser cache key
+        id: playwright
+        shell: bash
+        run: |
+          set -euo pipefail
+          playwright_version="$(
+            pnpm --filter @workspace/vendor-watch exec playwright --version \
+              | awk '{ print $2 }'
+          )"
+          if [[ -z "$playwright_version" ]]; then
+            echo "::error title=Playwright version unavailable::Could not resolve the installed Playwright version for browser caching."
+            exit 1
+          fi
+          case "${RUNNER_OS:-unknown}" in
+            Windows)
+              cache_path="${LOCALAPPDATA:-${HOME}/AppData/Local}/ms-playwright"
+              ;;
+            macOS)
+              cache_path="${HOME}/Library/Caches/ms-playwright"
+              ;;
+            Linux)
+              cache_path="${HOME}/.cache/ms-playwright"
+              ;;
+            *)
+              echo "::error title=Unsupported browser-cache runner::Could not determine the Playwright browser cache directory for ${RUNNER_OS:-unknown}."
+              exit 1
+              ;;
+          esac
+          echo "version=$playwright_version" >> "$GITHUB_OUTPUT"
+          echo "cache_path=$cache_path" >> "$GITHUB_OUTPUT"
+          echo "runner_image_os=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "runner_image_version=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "runner_image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore existing Playwright browser cache before seeding
+        id: playwright-cache
+        uses: actions/cache/restore@6849a6489940f00c2f30c0fb92c6274307ccb58a # v4.1.2
+        with:
+          path: ${{ steps.playwright.outputs.cache_path }}
+          key: playwright-browsers-verified-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.runner_image }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Chromium and Firefox for cache seed
+        id: browser-install
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: |
+          set -o pipefail
+          if [[ "${RUNNER_OS:-unknown}" == "Linux" ]]; then
+            install_command=(pnpm --filter @workspace/vendor-watch exec playwright install --with-deps chromium firefox)
+          else
+            install_command=(pnpm --filter @workspace/vendor-watch exec playwright install chromium firefox)
+          fi
+          if ! "${install_command[@]}" \
+            2>&1 | tee "$RUNNER_TEMP/vendor-watch-browser-cache-seed-install.log"; then
+            echo "::error title=Playwright browser cache seed failed::Chromium and Firefox could not be installed for the runner-image-qualified browser cache."
+            exit 1
+          fi
+
+      - name: Install host dependencies for an existing browser cache
+        id: browser-host-dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: |
+          set -o pipefail
+          if [[ "${RUNNER_OS:-unknown}" != "Linux" ]]; then
+            echo "Skipping Linux-only Playwright host dependency installation on ${RUNNER_OS}."
+            exit 0
+          fi
+          if ! pnpm --filter @workspace/vendor-watch exec playwright install-deps chromium firefox \
+            2>&1 | tee "$RUNNER_TEMP/vendor-watch-browser-cache-seed-host-dependencies.log"; then
+            echo "::error title=Playwright browser cache seed unavailable::Native runner libraries could not be installed for the existing browser cache."
+            exit 1
+          fi
+
+      - name: Smoke-test seeded Chromium and Firefox launches
+        id: browser-smoke
+        if: ${{ (steps.playwright-cache.outputs.cache-hit == 'true' && steps.browser-host-dependencies.outcome == 'success') || (steps.playwright-cache.outputs.cache-hit != 'true' && steps.browser-install.outcome == 'success') }}
+        run: |
+          set -o pipefail
+          if ! pnpm --filter @workspace/vendor-watch run test:e2e:smoke-browsers \
+            2>&1 | tee "$RUNNER_TEMP/vendor-watch-browser-cache-seed-smoke.log"; then
+            echo "::error title=Playwright browser cache seed smoke test failed::Chromium or Firefox could not launch after the cache seed setup."
+            exit 1
+          fi
+
+      - name: Save smoke-tested Playwright browser cache
+        if: ${{ success() && steps.playwright-cache.outputs.cache-hit != 'true' && steps.browser-install.outcome == 'success' && steps.browser-smoke.outcome == 'success' }}
+        uses: actions/cache/save@6849a6489940f00c2f30c0fb92c6274307ccb58a # v4.1.2
+        with:
+          path: ${{ steps.playwright.outputs.cache_path }}
+          key: playwright-browsers-verified-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.runner_image }}-${{ steps.playwright.outputs.version }}
+
+      - name: Summarize browser cache seed failure
+        if: ${{ always() && (steps.playwright.outcome == 'failure' || steps.playwright-cache.outcome == 'failure' || steps.browser-install.outcome == 'failure' || steps.browser-host-dependencies.outcome == 'failure' || steps.browser-smoke.outcome == 'failure') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Playwright browser cache refresh canary"
+            echo "Runner platform: \`${RUNNER_PLATFORM}\`"
+            echo "Failure phase: cache seed."
+            echo "Cache seed failed or was unavailable before the fresh-runner restore check."
+            echo
+            echo "The seed job could not establish a usable runner-image- and Playwright-qualified browser cache."
+            echo
+            echo "Credentials, preview URLs, and raw runner metadata are omitted from this summary."
+          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          RUNNER_PLATFORM: ${{ matrix.runner }}
+
+  browser-cache-refresh-restore:
+    if: ${{ always() && needs.browser-cache-refresh-platform-preflight.result == 'success' && (github.event_name == 'schedule' || (inputs.run_browser_cache_refresh_canary == true && contains(format(',{0},', needs.browser-cache-refresh-platform-preflight.outputs.platforms), format(',{0},', matrix.runner))))) }}
+    needs:
+      - browser-cache-refresh-platform-preflight
+      - browser-cache-refresh-seed
+    name: Restore Playwright cache after runner-image refresh (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+    permissions:
+      contents: read
+      # permission-exception: scope=actions: read; capability=link the successful canary jobs in the status artifact; rationale=the canary status records safe links to its seed and fresh-runner restore jobs; owner=@vendor-watch-maintainers
+      actions: read
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Resolve Playwright browser cache key
+        id: playwright
+        shell: bash
+        run: |
+          set -euo pipefail
+          playwright_version="$(
+            pnpm --filter @workspace/vendor-watch exec playwright --version \
+              | awk '{ print $2 }'
+          )"
+          if [[ -z "$playwright_version" ]]; then
+            echo "::error title=Playwright version unavailable::Could not resolve the installed Playwright version for browser caching."
+            exit 1
+          fi
+          case "${RUNNER_OS:-unknown}" in
+            Windows)
+              cache_path="${LOCALAPPDATA:-${HOME}/AppData/Local}/ms-playwright"
+              ;;
+            macOS)
+              cache_path="${HOME}/Library/Caches/ms-playwright"
+              ;;
+            Linux)
+              cache_path="${HOME}/.cache/ms-playwright"
+              ;;
+            *)
+              echo "::error title=Unsupported browser-cache runner::Could not determine the Playwright browser cache directory for ${RUNNER_OS:-unknown}."
+              exit 1
+              ;;
+          esac
+          echo "version=$playwright_version" >> "$GITHUB_OUTPUT"
+          echo "cache_path=$cache_path" >> "$GITHUB_OUTPUT"
+          echo "runner_os=${RUNNER_OS:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "runner_arch=${RUNNER_ARCH:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "runner_image_os=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "runner_image_version=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "runner_image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore seeded Playwright browser cache
+        id: playwright-cache
+        uses: actions/cache/restore@6849a6489940f00c2f30c0fb92c6274307ccb58a # v4.1.2
+        with:
+          path: ${{ steps.playwright.outputs.cache_path }}
+          key: playwright-browsers-verified-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.runner_image }}-${{ steps.playwright.outputs.version }}
+
+      - name: Require the seeded Playwright browser cache
+        id: require-cache
+        if: ${{ steps.playwright.outcome == 'success' && steps.playwright-cache.outcome == 'success' && steps.playwright-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::error title=Playwright browser cache unavailable::The refresh canary seeded no exact cache for this hosted runner image and Playwright version."
+          echo "The cache key includes the hosted runner image identity and Playwright version; rerun the canary to retry seeding."
+          exit 1
+
+      - name: Install host dependencies for restored browsers
+        id: browser-host-dependencies
+        if: ${{ steps.playwright.outcome == 'success' && steps.playwright-cache.outcome == 'success' && steps.playwright-cache.outputs.cache-hit == 'true' }}
+        run: |
+          set -o pipefail
+          if [[ "${RUNNER_OS:-unknown}" != "Linux" ]]; then
+            echo "Skipping Linux-only Playwright host dependency installation on ${RUNNER_OS}."
+            exit 0
+          fi
+          if ! pnpm --filter @workspace/vendor-watch exec playwright install-deps chromium firefox \
+            2>&1 | tee "$RUNNER_TEMP/vendor-watch-browser-cache-refresh-host-dependencies.log"; then
+            echo "::error title=Restored Playwright browser cache unavailable::Native runner libraries could not be installed for the restored browser cache."
+            exit 1
+          fi
+
+      - name: Smoke-test restored Chromium and Firefox launches
+        id: browser-smoke
+        if: ${{ steps.playwright.outcome == 'success' && steps.playwright-cache.outcome == 'success' && steps.playwright-cache.outputs.cache-hit == 'true' && steps.browser-host-dependencies.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          if ! pnpm --filter @workspace/vendor-watch run test:e2e:smoke-browsers \
+            2>&1 | tee "$RUNNER_TEMP/vendor-watch-browser-cache-refresh-smoke.log"; then
+            echo "::error title=Restored Playwright browser launch failed::Chromium or Firefox could not launch from the runner-image-qualified cache."
+            exit 1
+          fi
+
+      - name: Summarize browser cache restore failure
+        if: ${{ always() && (steps.playwright.outcome == 'failure' || steps.playwright-cache.outcome == 'failure' || steps.require-cache.outcome == 'failure' || steps.browser-host-dependencies.outcome == 'failure' || steps.browser-smoke.outcome == 'failure') }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Playwright browser cache refresh canary"
+            echo "Runner platform: \`${RUNNER_PLATFORM}\`"
+            echo "Failure phase: fresh-runner restore."
+            echo "Fresh-runner restore failed or was unavailable."
+            echo
+            echo "The runner-image- and Playwright-qualified browser cache could not be restored and smoke-tested on a separate runner."
+            echo
+            echo "Credentials, preview URLs, and raw runner metadata are omitted from this summary."
+          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          RUNNER_PLATFORM: ${{ matrix.runner }}
+
+      - name: Record browser-cache runner dimensions
+        if: always()
+        shell: bash
+        env:
+          RUNNER_PLATFORM: ${{ matrix.runner }}
+          PLAYWRIGHT_VERSION: ${{ steps.playwright.outputs.version || 'unknown' }}
+          RUNNER_OS_VALUE: ${{ steps.playwright.outputs.runner_os || runner.os }}
+          RUNNER_ARCH_VALUE: ${{ steps.playwright.outputs.runner_arch || runner.arch }}
+          RUNNER_IMAGE_OS: ${{ steps.playwright.outputs.runner_image_os || 'unknown' }}
+          RUNNER_IMAGE_VERSION: ${{ steps.playwright.outputs.runner_image_version || 'unknown' }}
+        run: |
+          set -euo pipefail
+          jq -n \
+            --arg runner_platform "$RUNNER_PLATFORM" \
+            --arg playwright_version "$PLAYWRIGHT_VERSION" \
+            --arg runner_os "$RUNNER_OS_VALUE" \
+            --arg runner_arch "$RUNNER_ARCH_VALUE" \
+            --arg runner_image_os "$RUNNER_IMAGE_OS" \
+            --arg runner_image_version "$RUNNER_IMAGE_VERSION" \
+            '{
+              schema_version: 1,
+              runner_platform: $runner_platform,
+              playwright_version: $playwright_version,
+              runner_os: $runner_os,
+              runner_arch: $runner_arch,
+              runner_image_os: $runner_image_os,
+              runner_image_version: $runner_image_version
+            }' > "$RUNNER_TEMP/vendor-watch-browser-cache-runner-dimensions.json"
+
+      - name: Publish browser-cache runner dimensions
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vendor-watch-browser-cache-canary-runner-metadata-${{ matrix.runner }}
+          if-no-files-found: error
+          retention-days: 30
+          path: ${{ runner.temp }}/vendor-watch-browser-cache-runner-dimensions.json
+
+  browser-cache-refresh-status:
+    if: ${{ always() && needs.browser-cache-refresh-platform-preflight.result == 'success' && (github.event_name == 'schedule' || inputs.run_browser_cache_refresh_canary == true) }}
+    needs:
+      - browser-cache-refresh-platform-preflight
+      - browser-cache-refresh-seed
+      - browser-cache-refresh-restore
+    name: Publish browser-cache canary status
+    permissions:
+      contents: read
+      # permission-exception: scope=actions: read; capability=link every canary matrix job in the status artifact; rationale=the status records safe links to seed and fresh-runner restore jobs; owner=@vendor-watch-maintainers
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download browser-cache runner dimensions
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: vendor-watch-browser-cache-canary-runner-metadata-*
+          path: ${{ runner.temp }}/vendor-watch-browser-cache-runner-metadata
+          merge-multiple: false
+          if-no-artifact-found: ignore
+
+      - name: Download browser-cache seed failures
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: vendor-watch-browser-cache-canary-seed-failure-*
+          path: ${{ runner.temp }}/vendor-watch-browser-cache-seed-failures
+          merge-multiple: false
+          if-no-artifact-found: ignore
+
+      - name: Record browser-cache canary status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          CANARY_PLATFORMS: ${{ needs.browser-cache-refresh-platform-preflight.outputs.platforms }}
+          RUNNER_METADATA_DIR: ${{ runner.temp }}/vendor-watch-browser-cache-runner-metadata
+          SEED_FAILURE_DIR: ${{ runner.temp }}/vendor-watch-browser-cache-seed-failures
+        shell: bash
+        run: |
+          set -euo pipefail
+          jobs_url="${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100"
+          jobs_json="$(curl --fail --silent --show-error \
+            --header "Accept: application/vnd.github+json" \
+            --header "Authorization: Bearer ${GH_TOKEN}" \
+            "$jobs_url")"
+
+          runner_metadata='[]'
+          if [[ -d "$RUNNER_METADATA_DIR" ]]; then
+            runner_metadata="$(
+              find "$RUNNER_METADATA_DIR" -type f -name '*.json' \
+                -exec jq -c . {} + 2>/dev/null | jq -s .
+            )"
+          fi
+          seed_failures='[]'
+          if [[ -d "$SEED_FAILURE_DIR" ]]; then
+            seed_failures="$(
+              find "$SEED_FAILURE_DIR" -type f -name '*.json' \
+                -exec jq -c . {} + 2>/dev/null | jq -s .
+            )"
+          fi
+
+          jq -n \
+            --argjson jobs "$jobs_json" \
+            --argjson seed_failures "$seed_failures" \
+            --arg recorded_at "$(date -u +"%Y-%m-%dT%H:%M:%SZ")" \
+            --arg server_url "$GITHUB_SERVER_URL" \
+            --arg repository "$GITHUB_REPOSITORY" \
+            --arg run_id "$GITHUB_RUN_ID" \
+            --arg selected_platforms "$CANARY_PLATFORMS" \
+            --argjson runner_metadata "$runner_metadata" \
+            '
+              def all_platforms:
+                ["ubuntu-latest", "windows-latest", "macos-latest"];
+              def selected_platforms:
+                ($selected_platforms | gsub("[[:space:]]"; ""))
+                as $selection
+                | if $selection == "" or ($selection | ascii_downcase) == "all"
+                  then all_platforms
+                  else ($selection | split(",") | map(select(length > 0)) | unique)
+                  end;
+              def job($prefix; $platform):
+                first(
+                  $jobs.jobs[]?
+                  | select(.name == ($prefix + " (" + $platform + ")"))
+                ) // {};
+              def outcome($job):
+                ($job.conclusion // $job.status // "unknown");
+              def job_url($job):
+                if ($job.id | type) == "number" or ($job.id | type) == "string"
+                then ($server_url + "/" + $repository + "/actions/runs/" + $run_id + "/job/" + ($job.id | tostring))
+                else ""
+                end;
+              def runner_dimensions($platform):
+                first(
+                  $runner_metadata[]?
+                  | select(.runner_platform == $platform)
+                ) // {};
+               def seed_failure_reason($platform):
+                 first(
+                   $seed_failures[]?
+                   | select(.schema_version == 1 and .runner_platform == $platform)
+                   | .reason
+                   | select(
+                       . == "checkout" or
+                       . == "pnpm_setup" or
+                       . == "node_setup" or
+                       . == "workspace_dependencies" or
+                       . == "cache_key_resolution" or
+                       . == "browser_installation" or
+                       . == "host_dependency_installation" or
+                       . == "browser_smoke_test"
+                     )
+                 ) // "";
+               def safe_runner_dimension:
+                 if type != "string" then
+                   false
+                 elif length == 0 then
+                   false
+                 elif (ascii_downcase as $lower
+                   | [
+                       "unknown",
+                       "unavailable",
+                       "n/a",
+                       "na",
+                       "none",
+                       "null",
+                       "undefined"
+                     ]
+                   | index($lower) != null) then
+                   false
+                 elif (test("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$") | not) then
+                   false
+                 elif test("(?i)(secret|token|password|credential|authorization|bearer|https?://)") then
+                   false
+                 else
+                   true
+                 end;
+               def runner_dimension($value):
+                 if ($value | safe_runner_dimension) then
+                   $value
+                 else
+                   "unknown"
+                 end;
+              (selected_platforms) as $selected
+              | all_platforms
+              | map(
+                  . as $platform
+                  | ($selected | index($platform) != null) as $selected_for_retry
+                  | (job("Seed Playwright cache after runner-image refresh"; $platform)) as $seed
+                  | (job("Restore Playwright cache after runner-image refresh"; $platform)) as $restore
+                  | (outcome($seed)) as $seed_outcome
+                  | (outcome($restore)) as $restore_outcome
+                  | (runner_dimensions($platform)) as $dimensions
+                  | {
+                      runner_platform: $platform,
+                      outcome: (
+                        if $selected_for_retry == false
+                        then "skipped"
+                        elif $seed_outcome == "success" and $restore_outcome == "success"
+                        then "success"
+                        elif $seed_outcome == "skipped" or $restore_outcome == "skipped"
+                        then "skipped"
+                        else "failure"
+                        end
+                      ),
+                      selected_for_retry: $selected_for_retry,
+                      seed_outcome: (if $selected_for_retry then $seed_outcome else "skipped" end),
+                      restore_outcome: (if $selected_for_retry then $restore_outcome else "skipped" end),
+                      seed_failure_reason: (if $selected_for_retry then seed_failure_reason($platform) else "" end),
+                       playwright_version: runner_dimension($dimensions.playwright_version),
+                       runner_os: runner_dimension($dimensions.runner_os),
+                       runner_arch: runner_dimension($dimensions.runner_arch),
+                       runner_image_os: runner_dimension($dimensions.runner_image_os),
+                       runner_image_version: runner_dimension($dimensions.runner_image_version),
+                      seed_job_url: (if $selected_for_retry then job_url($seed) else "" end),
+                      restore_job_url: (if $selected_for_retry then job_url($restore) else "" end)
+                    }
+                ) as $platforms
+              | {
+                  schema_version: 6,
+                  outcome: "success",
+                  retry_scope: (if ($selected | length) == (all_platforms | length) then "all" else "targeted" end),
+                  requested_platforms: $selected,
+                  canary_outcome: (if ($selected | length) > 0 and all($platforms[]; .selected_for_retry == false or .outcome == "success") then "success" else "failure" end),
+                  recorded_at: $recorded_at,
+                  platforms: $platforms
+                }
+            ' > "$RUNNER_TEMP/vendor-watch-browser-cache-canary-status.json"
+
+      - name: Notify operators about failed canary platforms
+        if: ${{ always() && github.event_name == 'schedule' }}
+        env:
+          STATUS_JSON: ${{ runner.temp }}/vendor-watch-browser-cache-canary-status.json
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f "$STATUS_JSON" ]] || ! jq -e '
+            type == "object" and
+            (.schema_version == 4 or .schema_version == 5 or .schema_version == 6) and
+            .outcome == "success" and
+            (.platforms | type == "array" and length > 0) and
+            all(.platforms[];
+              (.runner_platform | type == "string") and
+              (.selected_for_retry | type == "boolean") and
+              (.outcome == "success" or .outcome == "failure" or .outcome == "skipped")
+            ) and
+            any(.platforms[];
+              (.runner_platform == "ubuntu-latest" or
+                .runner_platform == "windows-latest" or
+                .runner_platform == "macos-latest") and
+              .selected_for_retry == true
+            )
+          ' "$STATUS_JSON" >/dev/null 2>&1; then
+            echo "::warning title=Scheduled browser-cache canary status unavailable::The scheduled browser-cache canary status record could not be recorded or was unusable."
+            exit 0
+          fi
+
+          jq -r \
+            --arg job_prefix "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/" \
+            '
+              def safe_job_url:
+                try (
+                  type == "string"
+                  and startswith($job_prefix)
+                  and (.[($job_prefix | length):] | test("^[0-9]+/job/[0-9]+$"))
+                ) catch false;
+              def seed_failure_summary:
+                if .seed_startup_failure == "checkout" then
+                  "source checkout failed before Playwright cache resolution"
+                elif .seed_startup_failure == "pnpm_setup" then
+                  "pnpm setup failed before Playwright cache resolution"
+                elif .seed_startup_failure == "node_setup" then
+                  "Node.js setup failed before Playwright cache resolution"
+                elif .seed_startup_failure == "workspace_dependencies" then
+                  "workspace dependency installation failed before Playwright cache resolution"
+                elif .seed_failure_reason == "cache_key_resolution" then
+                  "Playwright browser cache key resolution failed"
+                elif .seed_failure_reason == "browser_installation" then
+                  "Chromium and Firefox browser installation failed"
+                elif .seed_failure_reason == "host_dependency_installation" then
+                  "Playwright host dependency installation failed"
+                elif .seed_failure_reason == "browser_smoke_test" then
+                  "Chromium or Firefox browser smoke test failed"
+                else
+                  ""
+                end;
+              .platforms[]?
+              | select(
+                  (.selected_for_retry == true) and
+                  (.runner_platform == "ubuntu-latest" or
+                    .runner_platform == "windows-latest" or
+                    .runner_platform == "macos-latest") and
+                  (.outcome == "failure" or .outcome == "skipped")
+                )
+              | if .outcome == "failure" then
+                  "::error title=Scheduled browser-cache canary platform failed::" +
+                  .runner_platform + " outcome: " + .outcome +
+                  (if seed_failure_summary != "" then
+                    (if .seed_failure_reason != null then "; seed failure: " else "; startup failure: " end) +
+                    seed_failure_summary
+                  else
+                    ""
+                  end) +
+                    (if (.restore_job_url | safe_job_url) then
+                      "; job: " + .restore_job_url
+                    else
+                      ""
+                    end)
+                else
+                  "::warning title=Scheduled browser-cache canary platform skipped::" +
+                  .runner_platform + " outcome: " + .outcome +
+                    (if (.restore_job_url | safe_job_url) then
+                      "; job: " + .restore_job_url
+                    else
+                      ""
+                    end)
+                end
+            ' "$STATUS_JSON"
+
+      - name: Publish browser-cache canary status
+        id: publish-canary-status
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vendor-watch-browser-cache-canary-status
+          if-no-files-found: error
+          retention-days: 30
+          path: ${{ runner.temp }}/vendor-watch-browser-cache-canary-status.json
+
+      - name: Warn when scheduled canary status publication fails
+        if: ${{ always() && github.event_name == 'schedule' && steps.publish-canary-status.outcome == 'failure' }}
+        shell: bash
+        run: |
+          echo "::warning title=Scheduled browser-cache canary status publication failed::The scheduled browser-cache canary status artifact could not be published."
+
+  selector-contract:
+    if: ${{ github.event_name != 'schedule' && inputs.run_provisioner_contract_check != true && inputs.run_lease_age_monitor != true && inputs.run_browser_cache_hit_check != true && inputs.run_browser_cache_refresh_canary != true }}
+    name: Validate release-check selectors
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      RELEASE_COMMIT: ${{ inputs.release_commit || github.sha }}
+    steps:
+      - name: Validate release commit target
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE'
+          const commit = process.env.RELEASE_COMMIT?.trim() ?? "";
+          const releaseCommitPattern = process.env.RELEASE_COMMIT_PATTERN?.trim();
+          if (!releaseCommitPattern) {
+            throw new Error("RELEASE_COMMIT_PATTERN is not configured.");
+          }
+          if (!new RegExp(releaseCommitPattern, "i").test(commit)) {
+            throw new Error("release_commit must be empty or a full 40-character commit SHA.");
+          }
+          NODE
+
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ env.RELEASE_COMMIT }}
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run release-check selector contract
+        id: release-check-contract
+        run: pnpm --filter @workspace/vendor-watch run test:release-check-contract
+
+      - name: Run shuffled admin console tests
+        if: ${{ steps.release-check-contract.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          seed="$(
+            node --input-type=module -e '
+              import { createHash } from "node:crypto";
+              const run = `${process.env.GITHUB_RUN_ID}:${process.env.GITHUB_RUN_ATTEMPT}`;
+              console.log(createHash("sha256").update(run).digest().readUInt32BE(0) & 0x7fffffff);
+            '
+          )"
+          echo "Admin console shuffle seed: $seed"
+          if ! VITEST_SEQUENCE_SEED="$seed" pnpm --filter @workspace/vendor-watch run test:admin-console:shuffled; then
+            echo "::error title=Shuffled admin console tests failed::Reproduce with VITEST_SEQUENCE_SEED=$seed pnpm --filter @workspace/vendor-watch run test:admin-console:shuffled"
+            exit 1
+          fi
+
+      - name: Run shuffled stateful UI test files
+        if: ${{ steps.release-check-contract.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          seed="$(
+            node --input-type=module -e '
+              import { createHash } from "node:crypto";
+              const run = `${process.env.GITHUB_RUN_ID}:${process.env.GITHUB_RUN_ATTEMPT}`;
+              console.log(createHash("sha256").update(run).digest().readUInt32BE(0) & 0x7fffffff);
+            '
+          )"
+          echo "Stateful UI test-file shuffle seed: $seed"
+          if ! VITEST_SEQUENCE_SEED="$seed" pnpm --filter @workspace/vendor-watch run test:ui-files:shuffled; then
+            echo "::error title=Shuffled stateful UI test files failed::Reproduce with VITEST_SEQUENCE_SEED=$seed pnpm --filter @workspace/vendor-watch run test:ui-files:shuffled"
+            exit 1
+          fi
+
+      - name: Run shuffled workspace and provider UI test files
+        if: ${{ steps.release-check-contract.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          seed="$(
+            node --input-type=module -e '
+              import { createHash } from "node:crypto";
+              const run = `${process.env.GITHUB_RUN_ID}:${process.env.GITHUB_RUN_ATTEMPT}`;
+              console.log(createHash("sha256").update(run).digest().readUInt32BE(0) & 0x7fffffff);
+            '
+          )"
+          echo "Workspace/provider UI test-file shuffle seed: $seed"
+          if ! VITEST_SEQUENCE_SEED="$seed" pnpm --filter @workspace/vendor-watch run test:workspace-state:shuffled; then
+            echo "::error title=Shuffled workspace/provider UI tests failed::Reproduce with VITEST_SEQUENCE_SEED=$seed pnpm --filter @workspace/vendor-watch run test:workspace-state:shuffled"
+            exit 1
+          fi
+
+      - name: Run Chromium public Help keyboard navigation check
+        if: ${{ always() && steps.release-check-contract.outcome == 'success' }}
+        id: chromium-help
+        run: pnpm --filter @workspace/vendor-watch run test:e2e:public-help-chromium
+
+      - name: Upload Chromium Help failure details
+        if: ${{ always() && steps.chromium-help.outcome == 'failure' }}
+        uses: actions/upload-artifact@ea165f8f65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vendor-watch-chromium-help-failure-details
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            artifacts/vendor-watch/playwright-report/
+            artifacts/vendor-watch/test-results/history-export/
+
+      - name: Run Chromium public Help accessibility check
+        if: ${{ always() && steps.release-check-contract.outcome == 'success' }}
+        id: chromium-help-accessibility
+        run: pnpm --filter @workspace/vendor-watch run test:e2e:public-help-accessibility
+
+      - name: Upload Chromium Help accessibility failure details
+        if: ${{ always() && steps.chromium-help-accessibility.outcome == 'failure' }}
+        uses: actions/upload-artifact@ea165f8f65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vendor-watch-chromium-help-accessibility-failure-details
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            artifacts/vendor-watch/playwright-report/
+            artifacts/vendor-watch/test-results/history-export/
+
+      - name: Run Safari public Help keyboard navigation check
+        if: ${{ always() && steps.release-check-contract.outcome == 'success' }}
+        id: safari-help
+        run: pnpm --filter @workspace/vendor-watch run test:e2e:public-help-safari
+
+      - name: Upload Safari Help failure details
+        if: ${{ always() && steps.safari-help.outcome == 'failure' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vendor-watch-safari-help-failure-details
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            artifacts/vendor-watch/playwright-report/
+            artifacts/vendor-watch/test-results/history-export/
+
+      - name: Run Firefox public Help keyboard navigation check
+        if: ${{ always() && steps.release-check-contract.outcome == 'success' }}
+        id: firefox-help
+        run: pnpm --filter @workspace/vendor-watch run test:e2e:public-help-firefox
+
+      - name: Upload Firefox Help failure details
+        if: ${{ always() && steps.firefox-help.outcome == 'failure' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vendor-watch-firefox-help-failure-details
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            artifacts/vendor-watch/playwright-report/
+            artifacts/vendor-watch/test-results/history-export/
+
+      - name: Resolve Playwright browser cache key
+        id: playwright
+        shell: bash
+        run: |
+          set -euo pipefail
+          playwright_version="$(
+            pnpm --filter @workspace/vendor-watch exec playwright --version \
+              | awk '{ print $2 }'
+          )"
+          if [[ -z "$playwright_version" ]]; then
+            echo "::error title=Playwright version unavailable::Could not resolve the installed Playwright version for browser caching."
+            exit 1
+          fi
+          echo "version=$playwright_version" >> "$GITHUB_OUTPUT"
+          echo "runner_image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Playwright browser cache
+        id: playwright-cache
+        uses: actions/cache/restore@6849a6489940f00c2f30c0fb92c6274307ccb58a # v4.1.2
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browsers-verified-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.runner_image }}-${{ steps.playwright.outputs.version }}
+
+      - name: Summarize unavailable Chromium cache status after Playwright version resolution failure
+        if: ${{ always() && steps.playwright.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Chromium browser setup"
+            echo "Cache status unavailable: Playwright version resolution failed."
+            echo "A cache hit or miss could not be determined."
+            echo
+            echo "Credentials and raw runner metadata are omitted from this summary."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Summarize unavailable Chromium cache status after cache restore failure
+        if: ${{ always() && steps.playwright.outcome == 'success' && steps.playwright-cache.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Chromium browser setup"
+            echo "Cache status unavailable: Playwright browser cache restoration failed."
+            echo "A cache hit or miss could not be determined."
+            echo
+            echo "Credentials and raw runner metadata are omitted from this summary."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install Chromium for profile-restoration check
+        id: browser-install
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: pnpm --filter @workspace/vendor-watch exec playwright install chromium
+
+      - name: Summarize Chromium cache reuse
+        if: ${{ always() && steps.playwright-cache.outcome == 'success' }}
+        env:
+          PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
+          CHROMIUM_INSTALL_OUTCOME: ${{ steps.browser-install.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Chromium browser setup"
+            if [[ "$PLAYWRIGHT_CACHE_HIT" == "true" ]]; then
+              echo "Cache hit: Chromium was restored from the Playwright browser cache."
+            elif [[ "$CHROMIUM_INSTALL_OUTCOME" == "success" ]]; then
+              echo "Cache miss: Chromium was installed for the profile-restoration check."
+            elif [[ "$CHROMIUM_INSTALL_OUTCOME" == "failure" ]]; then
+              echo "Cache miss: Chromium installation failed."
+            else
+              echo "Cache miss: Chromium installation did not complete."
+            fi
+            echo
+            echo "Credentials and raw runner metadata are omitted from this summary."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run profile-restoration cleanup checks
+        run: pnpm --filter @workspace/vendor-watch run test:e2e:profile-restoration
+
+  storage-recovery:
+    if: ${{ github.event_name != 'schedule' && inputs.run_provisioner_contract_check != true && inputs.run_lease_age_monitor != true && inputs.run_browser_cache_hit_check != true && inputs.run_browser_cache_refresh_canary != true }}
+    needs: selector-contract
+    name: Chromium and Firefox recovery check
+    permissions:
+      contents: read
+      # permission-exception: scope=actions: read; capability=read the latest browser-cache canary status artifact; rationale=release checks need an advisory runner-image cache signal before browser setup; owner=@vendor-watch-maintainers
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RELEASE_COMMIT: ${{ inputs.release_commit || github.sha }}
+      CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      VENDOR_WATCH_E2E_ALLOWED_EMAIL: ${{ secrets.VENDOR_WATCH_E2E_ALLOWED_EMAIL }}
+      VENDOR_WATCH_E2E_REJECTED_EMAIL: ${{ secrets.VENDOR_WATCH_E2E_REJECTED_EMAIL }}
+      VENDOR_WATCH_E2E_ONBOARDING_EMAIL: ${{ secrets.VENDOR_WATCH_E2E_ONBOARDING_EMAIL }}
+      VENDOR_WATCH_E2E_EXPIRED_EMAIL: ${{ secrets.VENDOR_WATCH_E2E_EXPIRED_EMAIL }}
+      VENDOR_WATCH_E2E_ADMIN_EMAIL: ${{ secrets.VENDOR_WATCH_E2E_ADMIN_EMAIL }}
+      VENDOR_WATCH_E2E_MEMBER_EMAIL: ${{ secrets.VENDOR_WATCH_E2E_MEMBER_EMAIL }}
+      VENDOR_WATCH_ALLOWED_CLERK_USER_IDS: ${{ secrets.VENDOR_WATCH_ALLOWED_CLERK_USER_IDS }}
+      VENDOR_WATCH_ADMIN_CLERK_USER_IDS: ${{ secrets.VENDOR_WATCH_ADMIN_CLERK_USER_IDS }}
+    steps:
+      - name: Check out source
+        id: checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ env.RELEASE_COMMIT }}
+
+      - name: Set up pnpm
+        id: pnpm-setup
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        with:
+          version: 10
+
+      - name: Set up Node.js
+        id: node-setup
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        id: workspace-dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Summarize unavailable Playwright cache status after early setup failure
+        if: ${{ always() && (steps.checkout.outcome == 'failure' || steps.pnpm-setup.outcome == 'failure' || steps.node-setup.outcome == 'failure' || steps.workspace-dependencies.outcome == 'failure') }}
+        env:
+          CHECKOUT_OUTCOME: ${{ steps.checkout.outcome }}
+          PNPM_SETUP_OUTCOME: ${{ steps.pnpm-setup.outcome }}
+          NODE_SETUP_OUTCOME: ${{ steps.node-setup.outcome }}
+          WORKSPACE_DEPENDENCIES_OUTCOME: ${{ steps.workspace-dependencies.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$CHECKOUT_OUTCOME" == "failure" ]]; then
+            failure_reason="source checkout failed before Playwright cache resolution."
+          elif [[ "$PNPM_SETUP_OUTCOME" == "failure" ]]; then
+            failure_reason="pnpm setup failed before Playwright cache resolution."
+          elif [[ "$NODE_SETUP_OUTCOME" == "failure" ]]; then
+            failure_reason="Node.js setup failed before Playwright cache resolution."
+          elif [[ "$WORKSPACE_DEPENDENCIES_OUTCOME" == "failure" ]]; then
+            failure_reason="workspace dependency installation failed before Playwright cache resolution."
+          else
+            echo "Expected an early runner setup step to fail." >&2
+            exit 1
+          fi
+          {
+            echo "## Playwright browser setup"
+            printf 'Cache status unavailable: %s\n' "$failure_reason"
+            echo "A cache hit or miss could not be determined."
+            echo
+            echo "Credentials and raw runner metadata are omitted from this summary."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Show last successful browser-cache canary status
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_WORKFLOW_FILE: vendor-watch-release-check.yml
+          STATUS_ARTIFACT_NAME: vendor-watch-browser-cache-canary-status
+          STATUS_MARKDOWN: ${{ runner.temp }}/vendor-watch-browser-cache-canary-status.md
+          PREFLIGHT_ARTIFACT_NAME: vendor-watch-browser-cache-canary-preflight-blocked
+          PREFLIGHT_STATUS_MARKDOWN: ${{ runner.temp }}/vendor-watch-browser-cache-canary-preflight-blocked.md
+        shell: bash
+        run: |
+          set -euo pipefail
+          readonly CANARY_FRESHNESS_WINDOW_DAYS=7
+          readonly CANARY_FRESHNESS_WINDOW_SECONDS=$((CANARY_FRESHNESS_WINDOW_DAYS * 24 * 60 * 60))
+          # Keep epoch arithmetic inside the four-digit UTC timestamp range used
+          # by the status record. Values outside this range are not needed for
+          # freshness reporting and may not be safe for shell arithmetic.
+          readonly MIN_SUPPORTED_EPOCH=-62135596800
+          readonly MAX_SUPPORTED_EPOCH=253402300799
+          readonly MAX_REPORTED_AGE_HOURS=$((100 * 365 * 24))
+          readonly MAX_REPORTED_AGE_SECONDS=$((MAX_REPORTED_AGE_HOURS * 60 * 60))
+          readonly MAX_REPORTED_CLOCK_SKEW_HOURS=$((100 * 365 * 24))
+          readonly CANARY_STATUS_MAX_ATTEMPTS=3
+          readonly CANARY_STATUS_RETRY_DELAY_SECONDS=5
+          readonly MAX_RECENT_PREFLIGHT_BLOCKS=3
+          readonly PREFLIGHT_FALLBACK_RETENTION_DAYS=30
+          readonly PREFLIGHT_FALLBACK_RUN_PAGE_SIZE=100
+
+          parse_utc_epoch() {
+            local timestamp="$1"
+            local parsed_epoch
+            local normalized_timestamp="$timestamp"
+            local year
+            local month
+            local day
+            local hour
+            local minute
+            local second
+            local max_day
+            local offset_hours
+            local offset_minutes
+            local LC_ALL=C
+
+            # Date implementations differ on fractional seconds. The canary
+            # only reports whole-second ages, so discard a valid RFC 3339
+            # fractional component before invoking either parser.
+            if [[ "$timestamp" =~ ^(.*T[0-9]{2}:[0-9]{2}:[0-9]{2})\.[0-9]+(Z|[+-][0-9]{2}:?[0-9]{2})$ ]]; then
+              normalized_timestamp="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+            fi
+
+            # RFC 3339 offsets must be within the two-digit hour/minute
+            # ranges. Reject malformed offsets before asking a platform date
+            # implementation to parse them; GNU date otherwise accepts values
+            # such as +05:99 or +0599 and reports a misleading age.
+            if [[ "$normalized_timestamp" =~ ^(.*T[0-9]{2}:[0-9]{2}:[0-9]{2})([+-])([0-9]{2}):?([0-9]{2})$ ]]; then
+              offset_hours="${BASH_REMATCH[3]}"
+              offset_minutes="${BASH_REMATCH[4]}"
+              if (( 10#$offset_hours > 23 || 10#$offset_minutes > 59 )); then
+                return 1
+              fi
+              # Keep both RFC 3339 offset spellings on the BSD date %z path's
+              # canonical +HHMM form, including after fractional seconds are
+              # discarded above.
+              normalized_timestamp="${BASH_REMATCH[1]}${BASH_REMATCH[2]}${BASH_REMATCH[3]}${BASH_REMATCH[4]}"
+            fi
+
+            # Validate calendar and clock fields before invoking a platform
+            # date implementation. Some implementations normalize malformed
+            # values instead of rejecting them, which would report a
+            # misleading freshness result.
+            if [[ "$normalized_timestamp" =~ ^([0-9]{4,})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(Z|[+-][0-9]{4})$ ]]; then
+              year="${BASH_REMATCH[1]}"
+              month="${BASH_REMATCH[2]}"
+              day="${BASH_REMATCH[3]}"
+              hour="${BASH_REMATCH[4]}"
+              minute="${BASH_REMATCH[5]}"
+              second="${BASH_REMATCH[6]}"
+            else
+              return 1
+            fi
+
+            month=$((10#$month))
+            day=$((10#$day))
+            hour=$((10#$hour))
+            minute=$((10#$minute))
+            second=$((10#$second))
+            if (( month < 1 || month > 12 || hour > 23 || minute > 59 || second > 59 )); then
+              return 1
+            fi
+
+            case "$month" in
+              2)
+                max_day=28
+                if (( (10#$year % 400 == 0) || (10#$year % 4 == 0 && 10#$year % 100 != 0) )); then
+                  max_day=29
+                fi
+                ;;
+              4|6|9|11)
+                max_day=30
+                ;;
+              *)
+                max_day=31
+                ;;
+            esac
+            if (( day < 1 || day > max_day )); then
+              return 1
+            fi
+
+            # GNU date is available on Linux and Git Bash hosted runners.
+            if parsed_epoch="$(date -u --date="$normalized_timestamp" +%s 2>/dev/null)"; then
+              printf '%s' "$parsed_epoch"
+              return 0
+            fi
+
+            # macOS hosted runners provide BSD date, which uses -j/-f instead
+            # of GNU date's --date option. An unsupported parser must remain a
+            # readable, non-failing status rather than leaking runner details.
+            if parsed_epoch="$(date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$normalized_timestamp" +%s 2>/dev/null)"; then
+              printf '%s' "$parsed_epoch"
+              return 0
+            fi
+
+            if parsed_epoch="$(date -u -j -f "%Y-%m-%dT%H:%M:%S%z" "$normalized_timestamp" +%s 2>/dev/null)"; then
+              printf '%s' "$parsed_epoch"
+              return 0
+            fi
+
+            return 1
+          }
+
+          decimal_lte() {
+            local left="$1"
+            local right="$2"
+            local LC_ALL=C
+
+            if ((${#left} < ${#right})); then
+              return 0
+            fi
+            if ((${#left} > ${#right})); then
+              return 1
+            fi
+            [[ "$left" < "$right" || "$left" == "$right" ]]
+          }
+
+          is_supported_epoch() {
+            local epoch="$1"
+            local magnitude
+
+            [[ "$epoch" =~ ^-?[0-9]+$ ]] || return 1
+            if [[ "$epoch" == -* ]]; then
+              magnitude="${epoch#-}"
+            else
+              magnitude="$epoch"
+            fi
+            magnitude="${magnitude#"${magnitude%%[!0]*}"}"
+            [[ -n "$magnitude" ]] || magnitude=0
+
+            if [[ "$epoch" == -* && "$magnitude" != 0 ]]; then
+              decimal_lte "$magnitude" "${MIN_SUPPORTED_EPOCH#-}"
+            else
+              decimal_lte "$magnitude" "$MAX_SUPPORTED_EPOCH"
+            fi
+          }
+
+          write_status_age() {
+            local recorded_at="$1"
+            local recorded_epoch
+            local now_epoch
+            local age_seconds
+            local age_hours
+            local age_duration
+            local clock_skew_seconds
+            local clock_skew_hours
+            local clock_skew_minutes
+            local clock_skew_duration
+
+            if ! recorded_epoch="$(parse_utc_epoch "$recorded_at")"; then
+              echo "- Age: unavailable (the recorded timestamp could not be parsed safely.)"
+              return
+            fi
+
+            if ! is_supported_epoch "$recorded_epoch"; then
+              echo "- Age: unavailable (the recorded timestamp is outside the supported status-reporting range.)"
+              return
+            fi
+
+            if ! now_epoch="$(date -u +%s 2>/dev/null)" ||
+              ! is_supported_epoch "$now_epoch"; then
+              echo "- Age: unavailable (the workflow timestamp could not be represented safely.)"
+              return
+            fi
+
+            if (( recorded_epoch < now_epoch - MAX_REPORTED_AGE_SECONDS )); then
+              age_seconds=MAX_REPORTED_AGE_SECONDS
+              age_hours=MAX_REPORTED_AGE_HOURS
+              age_duration="more than 100 years"
+            else
+              age_seconds=$((now_epoch - recorded_epoch))
+              if (( age_seconds < 0 )); then
+                clock_skew_seconds=$((-age_seconds))
+                clock_skew_hours=$((clock_skew_seconds / 3600))
+                clock_skew_minutes=$(((clock_skew_seconds % 3600) / 60))
+                if (( clock_skew_hours > MAX_REPORTED_CLOCK_SKEW_HOURS )); then
+                  clock_skew_duration="more than 100 years"
+                elif (( clock_skew_hours > 0 && clock_skew_minutes > 0 )); then
+                  clock_skew_duration="${clock_skew_hours} hours ${clock_skew_minutes} minutes"
+                elif (( clock_skew_hours > 0 )); then
+                  clock_skew_duration="${clock_skew_hours} hours"
+                elif (( clock_skew_minutes > 0 )); then
+                  clock_skew_duration="${clock_skew_minutes} minutes"
+                else
+                  clock_skew_duration="less than 1 minute"
+                fi
+                echo
+                echo "Clock skew detected: the last successful browser-cache canary timestamp is ahead of the workflow clock; treating its age as 0 hours."
+                echo "Clock skew amount: ${clock_skew_duration} ahead of the workflow clock."
+                age_seconds=0
+              fi
+              age_hours=$((age_seconds / 3600))
+              age_duration="${age_hours} hours"
+            fi
+            echo "- Age: \`${age_duration}\`"
+
+            if (( age_seconds > CANARY_FRESHNESS_WINDOW_SECONDS )); then
+              echo
+              echo "Warning: The last successful browser-cache canary is ${age_duration} old, exceeding the ${CANARY_FRESHNESS_WINDOW_DAYS}-day freshness window."
+              echo "The release check will continue; run the scheduled or manual refresh canary to establish a current runner-image-qualified baseline."
+            fi
+          }
+
+          write_unavailable_status() {
+            {
+              echo "## Last successful Playwright browser-cache canary"
+              echo "No successful browser-cache canary status is available yet."
+              echo
+              echo "The release check will continue; run the scheduled or manual refresh canary to establish a runner-image-qualified baseline."
+              echo
+              echo "Credentials, preview URLs, and raw workflow metadata are omitted from this status."
+            } > "$STATUS_MARKDOWN"
+          }
+
+          write_preflight_blocked_status() {
+            local status_json="$1"
+            local records_file="$2"
+            local recorded_at
+            local recorded_epoch
+            local run_url
+
+            if ! jq -e \
+              --arg run_prefix "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/" \
+              '
+              def safe_run_url:
+                try (
+                  type == "string"
+                  and startswith($run_prefix)
+                  and (.[($run_prefix | length):] | test("^[1-9][0-9]*$"))
+                ) catch false;
+              .schema_version == 1 and
+              .outcome == "blocked" and
+              .reason == "platform_preflight" and
+              (.recorded_at | type == "string" and
+                test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and
+              (.run_url | safe_run_url)
+            ' "$status_json" >/dev/null 2>&1; then
+              return 0
+            fi
+
+            recorded_at="$(jq -r '.recorded_at' "$status_json")"
+            run_url="$(jq -r '.run_url' "$status_json")"
+            if ! recorded_epoch="$(parse_utc_epoch "$recorded_at")" ||
+              ! is_supported_epoch "$recorded_epoch"; then
+              return 0
+            fi
+
+            if grep -Fqx "$recorded_at"$'\t'"$run_url" "$records_file"; then
+              return 0
+            fi
+            printf '%s\t%s\n' "$recorded_at" "$run_url" >> "$records_file"
+          }
+
+          write_status() {
+            local status_json="$1"
+            local recorded_at
+            local schema_version
+            recorded_at="$(jq -r '.recorded_at' "$status_json")"
+            schema_version="$(jq -r '.schema_version' "$status_json")"
+            {
+              echo "## Last successful Playwright browser-cache canary"
+              if [[ "$schema_version" == "2" || "$schema_version" == "3" || "$schema_version" == "4" || "$schema_version" == "5" || "$schema_version" == "6" ]]; then
+                echo "- Status record: \`$(jq -r '.outcome' "$status_json")\`"
+                echo "- Canary outcome: \`$(jq -r '.canary_outcome' "$status_json")\`"
+                if [[ "$schema_version" == "4" || "$schema_version" == "5" || "$schema_version" == "6" ]]; then
+                  jq -r '
+                    if .retry_scope == "targeted" then
+                      "- Retry scope: targeted runner platforms (" + (.requested_platforms | join(", ")) + ")"
+                    else
+                      "- Retry scope: all runner platforms (default)"
+                    end
+                  ' "$status_json"
+                fi
+                local runner_result_summary
+                runner_result_summary="$(
+                  jq -r '
+                    [
+                      .platforms[]
+                      | select(
+                          (.selected_for_retry != false) and
+                          (.outcome == "failure" or .outcome == "skipped")
+                        )
+                    ] as $incomplete
+                    | ($incomplete | map(select(.outcome == "failure").runner_platform)) as $failed
+                    | ($incomplete | map(select(.outcome == "skipped").runner_platform)) as $skipped
+                    | [
+                        (if ($failed | length) > 0 then
+                           "\($failed | length) failed (\($failed | join(", ")))"
+                         else empty end),
+                        (if ($skipped | length) > 0 then
+                           "\($skipped | length) skipped (\($skipped | join(", ")))"
+                         else empty end)
+                      ] | join("; ")
+                    | if ($incomplete | length) > 0 then
+                        "\($incomplete | length) runner platform" +
+                        (if ($incomplete | length) == 1 then "" else "s" end) +
+                        " did not complete successfully (" + . + ")."
+                      else ""
+                      end
+                  ' "$status_json"
+                )"
+                if [[ -n "$runner_result_summary" ]]; then
+                  echo "- Runner result summary: ${runner_result_summary}"
+                fi
+              else
+                echo "- Outcome: \`$(jq -r '.outcome' "$status_json")\`"
+              fi
+              echo "- Recorded: \`${recorded_at}\`"
+              write_status_age "$recorded_at"
+              local runner_dimension_jq
+              runner_dimension_jq='
+                def has_runner_dimension:
+                  type == "string" and
+                  . != "" and
+                  . != "unknown" and
+                  test("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$") and
+                  (test("(?i)(secret|token|password|credential|authorization|bearer|https?://)") | not);
+                def runner_dimension_values:
+                  [
+                    {label: "Playwright version", value: .playwright_version},
+                    {label: "Runner OS", value: .runner_os},
+                    {label: "Runner architecture", value: .runner_arch},
+                    {label: "Runner image OS", value: .runner_image_os},
+                    {label: "Runner image version", value: .runner_image_version}
+                  ];
+                def has_any_runner_dimension:
+                  runner_dimension_values
+                  | any(.[]; .value | has_runner_dimension);
+                def runner_dimension($label; $value):
+                  if ($value | has_runner_dimension) then
+                    "  - \($label): `\($value)`"
+                  else
+                    "  - \($label): unavailable (the runner metadata field was not recorded.)"
+                  end;
+                def runner_dimension_lines:
+                  runner_dimension_values
+                  | map(. as $dimension | runner_dimension($dimension.label; $dimension.value))
+                  | join("\n");
+                def seed_failure_summary:
+                  if (.seed_failure_reason // .seed_startup_failure) == "checkout" then
+                    "\n  - Seed startup failure: source checkout failed before Playwright cache resolution."
+                  elif (.seed_failure_reason // .seed_startup_failure) == "pnpm_setup" then
+                    "\n  - Seed startup failure: pnpm setup failed before Playwright cache resolution."
+                  elif (.seed_failure_reason // .seed_startup_failure) == "node_setup" then
+                    "\n  - Seed startup failure: Node.js setup failed before Playwright cache resolution."
+                  elif (.seed_failure_reason // .seed_startup_failure) == "workspace_dependencies" then
+                    "\n  - Seed startup failure: workspace dependency installation failed before Playwright cache resolution."
+                  elif .seed_failure_reason == "cache_key_resolution" then
+                    "\n  - Seed failure: Playwright browser cache key resolution failed."
+                  elif .seed_failure_reason == "browser_installation" then
+                    "\n  - Seed failure: Chromium and Firefox browser installation failed."
+                  elif .seed_failure_reason == "host_dependency_installation" then
+                    "\n  - Seed failure: Playwright host dependency installation failed."
+                  elif .seed_failure_reason == "browser_smoke_test" then
+                    "\n  - Seed failure: Chromium or Firefox browser smoke test failed."
+                  else
+                    ""
+                  end;
+              '
+              if [[ "$schema_version" == "4" || "$schema_version" == "5" || "$schema_version" == "6" ]]; then
+                echo
+                echo "Runner platform results:"
+                jq -r "$runner_dimension_jq"'
+                  .platforms[]
+                  | if .selected_for_retry == false and .outcome == "skipped" then
+                      "- `\(.runner_platform)`: not requested; skipped"
+                    else
+                      "- `\(.runner_platform)`: requested; \(.outcome) (seed: \(.seed_outcome), fresh-runner restore: \(.restore_outcome))\n" +
+                      (if has_any_runner_dimension then
+                         runner_dimension_lines
+                       else
+                         "  - Runner dimensions: unavailable (the runner metadata artifact was not available.)"
+                       end) +
+                      seed_failure_summary +
+                      "\n  - Seed job: [open job](\(.seed_job_url))\n  - Fresh-runner restore job: [open job](\(.restore_job_url))"
+                    end
+                ' "$status_json"
+              elif [[ "$schema_version" == "3" ]]; then
+                echo
+                echo "Runner platform results:"
+                jq -r "$runner_dimension_jq"'
+                  def has_canary_step_outcome:
+                     type == "string" and
+                     (. == "success" or . == "failure" or . == "skipped");
+                   def canary_step_outcome:
+                     if has_canary_step_outcome then
+                       .
+                     else
+                       "unavailable (the canary step outcome was not recognized.)"
+                     end;
+
+                  .platforms[]
+                   | "- `\(.runner_platform)`: \(.outcome) (seed: \(.seed_outcome | canary_step_outcome), fresh-runner restore: \(.restore_outcome | canary_step_outcome))\n" +
+                     (if has_any_runner_dimension then
+                        runner_dimension_lines
+                      else
+                        "  - Runner dimensions: unavailable (the runner metadata artifact was not available.)"
+                      end) +
+                     "\n  - Seed job: [open job](\(.seed_job_url))\n  - Fresh-runner restore job: [open job](\(.restore_job_url))"
+                ' "$status_json"
+              elif [[ "$schema_version" == "2" ]]; then
+                echo
+                echo "Runner platform results:"
+                jq -r '
+                  .platforms[]
+                  | "- `\(.runner_platform)`: \(.outcome) (seed: \(.seed_outcome), fresh-runner restore: \(.restore_outcome))\n  - Seed job: [open job](\(.seed_job_url))\n  - Fresh-runner restore job: [open job](\(.restore_job_url))"
+                ' "$status_json"
+              else
+                echo
+                echo "Cache key dimensions:"
+                echo "- Playwright version: \`$(jq -r '.playwright_version' "$status_json")\`"
+                echo "- Runner OS: \`$(jq -r '.runner_os' "$status_json")\`"
+                echo "- Runner architecture: \`$(jq -r '.runner_arch' "$status_json")\`"
+                echo "- Runner image OS: \`$(jq -r '.runner_image_os' "$status_json")\`"
+                echo "- Runner image version: \`$(jq -r '.runner_image_version' "$status_json")\`"
+                echo
+                printf -- "- Seed job: [open job](%s)\n" "$(jq -r '.seed_job_url' "$status_json")"
+                printf -- "- Fresh-runner restore job: [open job](%s)\n" "$(jq -r '.restore_job_url' "$status_json")"
+              fi
+              echo
+              echo "Credentials and preview URLs are omitted from this status."
+            } > "$STATUS_MARKDOWN"
+          }
+
+          fetch_canary_resource() {
+            local output_path="$1"
+            local endpoint="$2"
+            local attempt
+            local http_status
+
+            for ((attempt = 1; attempt <= CANARY_STATUS_MAX_ATTEMPTS; attempt += 1)); do
+              : > "$output_path"
+              http_status="$(
+                curl --fail --silent --show-error \
+                  --location \
+                  --header "Accept: application/vnd.github+json" \
+                  --header "Authorization: Bearer ${GH_TOKEN}" \
+                  --write-out "%{http_code}" \
+                  "$endpoint" \
+                  --output "$output_path" 2>/dev/null
+              )" || true
+              http_status="${http_status:-000}"
+
+              if [[ "$http_status" =~ ^2[0-9]{2}$ ]]; then
+                return 0
+              fi
+
+              if [[ "$http_status" != "000" &&
+                "$http_status" != "408" &&
+                "$http_status" != "425" &&
+                "$http_status" != "429" &&
+                ! "$http_status" =~ ^5[0-9]{2}$ ]]; then
+                return 1
+              fi
+
+              if (( attempt == CANARY_STATUS_MAX_ATTEMPTS )); then
+                return 1
+              fi
+
+              echo "Canary history request attempt ${attempt} encountered a transient API failure; retrying."
+              sleep "$CANARY_STATUS_RETRY_DELAY_SECONDS"
+            done
+
+            return 1
+          }
+
+          artifact_response_path="$RUNNER_TEMP/vendor-watch-browser-cache-canary-artifacts.json"
+          if fetch_canary_resource \
+            "$artifact_response_path" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${STATUS_ARTIFACT_NAME}&per_page=100"; then
+            artifact_json="$(cat "$artifact_response_path")"
+          else
+            artifact_json=""
+          fi
+          status_is_valid() {
+            local status_json="$1"
+            jq -e \
+              --arg job_prefix "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/" \
+              'def safe_job_url:
+                 try (
+                   type == "string"
+                   and startswith($job_prefix)
+                   and (.[($job_prefix | length):] | test("^[0-9]+/job/[0-9]+$"))
+                 ) catch false;
+               if .schema_version == 1 then
+                 [
+                   .outcome == "success",
+                   (.recorded_at | type == "string"),
+                   (.playwright_version | type == "string"),
+                   (.runner_os | type == "string"),
+                   (.runner_arch | type == "string"),
+                   (.runner_image_os | type == "string"),
+                   (.runner_image_version | type == "string"),
+                   (.seed_job_url | safe_job_url),
+                   (.restore_job_url | safe_job_url)
+                 ] | all
+               elif .schema_version == 2 then
+                 [
+                   .outcome == "success",
+                   (.canary_outcome == "success" or .canary_outcome == "failure"),
+                   (.recorded_at | type == "string"),
+                   (.platforms | type == "array"),
+                   (.platforms | map(.runner_platform) | sort == ["macos-latest", "ubuntu-latest", "windows-latest"]),
+                   (all(.platforms[]; .outcome == "success" or .outcome == "failure" or .outcome == "skipped")),
+                   (all(.platforms[]; .seed_outcome | type == "string")),
+                   (all(.platforms[]; .restore_outcome | type == "string")),
+                   (all(.platforms[]; .seed_job_url | safe_job_url)),
+                   (all(.platforms[]; .restore_job_url | safe_job_url))
+                 ] | all
+               elif .schema_version == 3 then
+                 [
+                   .outcome == "success",
+                   (.canary_outcome == "success" or .canary_outcome == "failure"),
+                   (.recorded_at | type == "string"),
+                   (.platforms | type == "array"),
+                   (.platforms | map(.runner_platform) | sort == ["macos-latest", "ubuntu-latest", "windows-latest"]),
+                   (all(.platforms[]; .outcome == "success" or .outcome == "failure" or .outcome == "skipped")),
+                   (all(.platforms[]; .seed_outcome | type == "string")),
+                   (all(.platforms[]; .restore_outcome | type == "string")),
+                   (all(.platforms[]; .playwright_version | type == "string")),
+                   (all(.platforms[]; .runner_os | type == "string")),
+                   (all(.platforms[]; .runner_arch | type == "string")),
+                   (all(.platforms[]; .runner_image_os | type == "string")),
+                   (all(.platforms[]; .runner_image_version | type == "string")),
+                   (all(.platforms[]; .seed_job_url | safe_job_url)),
+                   (all(.platforms[]; .restore_job_url | safe_job_url))
+                 ] | all
+               elif .schema_version == 4 or .schema_version == 5 or .schema_version == 6 then
+                 [
+                   .outcome == "success",
+                   (.canary_outcome == "success" or .canary_outcome == "failure"),
+                   (.retry_scope == "all" or .retry_scope == "targeted"),
+                   (.requested_platforms | type == "array"),
+                   (.requested_platforms | length > 0),
+                   ((.requested_platforms | unique | length) == (.requested_platforms | length)),
+                   (all(.requested_platforms[]; . == "macos-latest" or . == "ubuntu-latest" or . == "windows-latest")),
+                   (.recorded_at | type == "string"),
+                   (.platforms | type == "array"),
+                   (.platforms | map(.runner_platform) | sort == ["macos-latest", "ubuntu-latest", "windows-latest"]),
+                   ((.platforms | map(select(.selected_for_retry).runner_platform) | sort) == (.requested_platforms | sort)),
+                   (all(.platforms[]; .outcome == "success" or .outcome == "failure" or .outcome == "skipped")),
+                   (all(.platforms[]; .selected_for_retry | type == "boolean")),
+                   (all(.platforms[]; .selected_for_retry == true or
+                     (.outcome == "skipped" and
+                      .seed_outcome == "skipped" and
+                      .restore_outcome == "skipped"))),
+                   (all(.platforms[]; .seed_outcome | type == "string")),
+                   (all(.platforms[]; .restore_outcome | type == "string")),
+                   (all(.platforms[]; .playwright_version | type == "string")),
+                   (all(.platforms[]; .runner_os | type == "string")),
+                   (all(.platforms[]; .runner_arch | type == "string")),
+                   (all(.platforms[]; .runner_image_os | type == "string")),
+                   (all(.platforms[]; .runner_image_version | type == "string")),
+                   (all(.platforms[]; (.selected_for_retry == false and .seed_job_url == "") or (.seed_job_url | safe_job_url))),
+                   (all(.platforms[]; (.selected_for_retry == false and .restore_job_url == "") or (.restore_job_url | safe_job_url))),
+                   (if .schema_version == 4 then
+                      true
+                    elif .schema_version == 5 then
+                      all(.platforms[];
+                        (.seed_startup_failure | type == "string" and
+                          (. == "" or . == "checkout" or . == "pnpm_setup" or
+                            . == "node_setup" or . == "workspace_dependencies")) and
+                        (.selected_for_retry == true or .seed_startup_failure == "")
+                      )
+                    else
+                      all(.platforms[];
+                        (.seed_failure_reason | type == "string" and
+                          (. == "" or . == "checkout" or . == "pnpm_setup" or
+                            . == "node_setup" or . == "workspace_dependencies" or
+                            . == "cache_key_resolution" or . == "browser_installation" or
+                            . == "host_dependency_installation" or . == "browser_smoke_test")) and
+                        (.selected_for_retry == true or .seed_failure_reason == "")
+                      )
+                    end)
+                 ] | all
+               else false
+               end' "$status_json" >/dev/null 2>&1
+          }
+
+          mapfile -t artifact_ids < <(jq -r '
+            [.artifacts[]?
+              | select(.expired == false)
+              | select(.id | type == "number" and . > 0 and floor == .)]
+            | .[].id
+          ' <<< "$artifact_json" 2>/dev/null || true)
+
+          newest_status_json=""
+          newest_status_epoch=""
+          fallback_status_json=""
+          for artifact_id in "${artifact_ids[@]}"; do
+            archive="$RUNNER_TEMP/vendor-watch-browser-cache-canary-status-${artifact_id}.zip"
+            candidate_status_json="$RUNNER_TEMP/vendor-watch-browser-cache-canary-status-${artifact_id}.json"
+            if ! fetch_canary_resource \
+              "$archive" \
+              "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/artifacts/${artifact_id}/zip" ||
+              ! unzip -p "$archive" vendor-watch-browser-cache-canary-status.json > "$candidate_status_json" 2>/dev/null; then
+              continue
+            fi
+            if ! status_is_valid "$candidate_status_json"; then
+              continue
+            fi
+
+            recorded_at="$(jq -r '.recorded_at' "$candidate_status_json")"
+            if ! recorded_epoch="$(parse_utc_epoch "$recorded_at")" ||
+              ! is_supported_epoch "$recorded_epoch"; then
+              if [[ -z "$fallback_status_json" ]]; then
+                fallback_status_json="$candidate_status_json"
+              fi
+              continue
+            fi
+            if [[ -z "$newest_status_json" ]] ||
+              (( recorded_epoch > newest_status_epoch )); then
+              newest_status_json="$candidate_status_json"
+              newest_status_epoch="$recorded_epoch"
+            fi
+          done
+
+          if [[ -n "$newest_status_json" ]]; then
+            write_status "$newest_status_json"
+          elif [[ -n "$fallback_status_json" ]]; then
+            write_status "$fallback_status_json"
+          else
+            write_unavailable_status
+          fi
+
+          : > "$PREFLIGHT_STATUS_MARKDOWN"
+          preflight_status_records="$RUNNER_TEMP/vendor-watch-browser-cache-canary-preflight-records.txt"
+          : > "$preflight_status_records"
+          preflight_history_incomplete=false
+          preflight_artifact_page=1
+          while :; do
+            preflight_artifact_response_path="$RUNNER_TEMP/vendor-watch-browser-cache-canary-preflight-artifacts-${preflight_artifact_page}.json"
+            if ! fetch_canary_resource \
+              "$preflight_artifact_response_path" \
+              "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/artifacts?name=${PREFLIGHT_ARTIFACT_NAME}&per_page=100&page=${preflight_artifact_page}"; then
+              preflight_history_incomplete=true
+              break
+            fi
+
+            if ! jq -e '
+              type == "object" and (.artifacts | type) == "array"
+            ' "$preflight_artifact_response_path" >/dev/null 2>&1; then
+              preflight_history_incomplete=true
+              break
+            fi
+            preflight_artifact_page_count="$(jq -r '
+              .artifacts | length
+            ' "$preflight_artifact_response_path")"
+            mapfile -t preflight_artifact_ids < <(jq -r \
+              --arg artifact_name "$PREFLIGHT_ARTIFACT_NAME" '
+              [.artifacts[]?
+                | select(.expired == false)
+                | select(.name == $artifact_name)
+                | select(.id | type == "number" and . > 0 and floor == .)
+                | select(.created_at | type == "string")]
+              | sort_by(.created_at)
+              | reverse
+              | .[]
+              | .id
+            ' "$preflight_artifact_response_path" 2>/dev/null || true)
+
+            for preflight_artifact_id in "${preflight_artifact_ids[@]}"; do
+              preflight_archive="$RUNNER_TEMP/vendor-watch-browser-cache-canary-preflight-${preflight_artifact_id}.zip"
+              preflight_status_json="$RUNNER_TEMP/vendor-watch-browser-cache-canary-preflight-${preflight_artifact_id}.json"
+              if ! fetch_canary_resource \
+                "$preflight_archive" \
+                "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/artifacts/${preflight_artifact_id}/zip"; then
+                continue
+              fi
+              if ! unzip -p "$preflight_archive" status.json > "$preflight_status_json" 2>/dev/null; then
+                continue
+              fi
+              write_preflight_blocked_status "$preflight_status_json" "$preflight_status_records"
+              preflight_status_record_count="$(wc -l < "$preflight_status_records")"
+              if (( preflight_status_record_count >= MAX_RECENT_PREFLIGHT_BLOCKS )); then
+                break 2
+              fi
+            done
+
+            if (( preflight_artifact_page_count < 100 )); then
+              break
+            fi
+            preflight_artifact_page=$((preflight_artifact_page + 1))
+          done
+
+          preflight_fallback_cutoff_epoch=$(($(date -u +%s) - PREFLIGHT_FALLBACK_RETENTION_DAYS * 24 * 60 * 60))
+          preflight_fallback_cutoff="$(
+            date -u -d "@${preflight_fallback_cutoff_epoch}" +"%Y-%m-%dT%H:%M:%SZ"
+          )"
+          preflight_fallback_run_page=1
+          preflight_fallback_record_count=0
+          while :; do
+            preflight_fallback_run_response="$RUNNER_TEMP/vendor-watch-browser-cache-canary-preflight-runs-${preflight_fallback_run_page}.json"
+            if ! fetch_canary_resource \
+              "$preflight_fallback_run_response" \
+              "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/workflows/${GITHUB_WORKFLOW_FILE}/runs?event=schedule&status=failure&created=%3E%3D${preflight_fallback_cutoff}&per_page=${PREFLIGHT_FALLBACK_RUN_PAGE_SIZE}&page=${preflight_fallback_run_page}"; then
+              preflight_history_incomplete=true
+              break
+            fi
+
+            if ! jq -e '
+              type == "object" and (.workflow_runs | type) == "array"
+            ' "$preflight_fallback_run_response" >/dev/null 2>&1; then
+              preflight_history_incomplete=true
+              break
+            fi
+
+            preflight_fallback_run_page_count="$(jq -r '.workflow_runs | length' "$preflight_fallback_run_response")"
+            mapfile -t preflight_fallback_runs < <(jq -r '
+              [.workflow_runs[]?
+                | select(.event == "schedule")
+                | select(.id | type == "number" and . > 0 and floor == .)
+                | select(.created_at | type == "string")
+                | [.id, .created_at]
+                | @tsv]
+              | .[]
+            ' "$preflight_fallback_run_response" 2>/dev/null || true)
+
+            for preflight_fallback_run in "${preflight_fallback_runs[@]}"; do
+              IFS=$'\t' read -r preflight_fallback_run_id preflight_fallback_run_created_at <<< "$preflight_fallback_run"
+              if ! preflight_fallback_run_created_epoch="$(parse_utc_epoch "$preflight_fallback_run_created_at")" ||
+                ! is_supported_epoch "$preflight_fallback_run_created_epoch" ||
+                (( preflight_fallback_run_created_epoch < preflight_fallback_cutoff_epoch )); then
+                continue
+              fi
+
+              preflight_fallback_jobs_page=1
+              preflight_fallback_job_id=""
+              while :; do
+                preflight_fallback_jobs="$RUNNER_TEMP/vendor-watch-browser-cache-canary-preflight-jobs-${preflight_fallback_run_id}-${preflight_fallback_jobs_page}.json"
+                if ! fetch_canary_resource \
+                  "$preflight_fallback_jobs" \
+                  "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/runs/${preflight_fallback_run_id}/jobs?per_page=100&page=${preflight_fallback_jobs_page}"; then
+                  preflight_history_incomplete=true
+                  break
+                fi
+                if ! jq -e 'type == "object" and (.jobs | type) == "array"' \
+                  "$preflight_fallback_jobs" >/dev/null 2>&1; then
+                  preflight_history_incomplete=true
+                  break
+                fi
+
+                preflight_fallback_jobs_page_count="$(jq -r '.jobs | length' "$preflight_fallback_jobs")"
+                preflight_fallback_job_id="$(jq -r '
+                  [.jobs[]?
+                    | select(.name == "Warn when scheduled canary preflight blocks status collection")
+                    | select(.id | type == "number" and . > 0 and floor == .)
+                  ][0].id // empty
+                ' "$preflight_fallback_jobs" 2>/dev/null || true)"
+                if [[ "$preflight_fallback_job_id" =~ ^[1-9][0-9]*$ ]] ||
+                  (( preflight_fallback_jobs_page_count < 100 )); then
+                  break
+                fi
+                preflight_fallback_jobs_page=$((preflight_fallback_jobs_page + 1))
+              done
+
+              if [[ ! "$preflight_fallback_job_id" =~ ^[1-9][0-9]*$ ]]; then
+                continue
+              fi
+
+              preflight_fallback_log="$RUNNER_TEMP/vendor-watch-browser-cache-canary-preflight-job-${preflight_fallback_job_id}.zip"
+              if ! fetch_canary_resource \
+                "$preflight_fallback_log" \
+                "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/jobs/${preflight_fallback_job_id}/logs"; then
+                preflight_history_incomplete=true
+                continue
+              fi
+              preflight_fallback_status="$RUNNER_TEMP/vendor-watch-browser-cache-canary-preflight-fallback-${preflight_fallback_run_id}.json"
+              if ! unzip -p "$preflight_fallback_log" 2>/dev/null |
+                awk -v marker="VENDOR_WATCH_CANARY_PREFLIGHT_FALLBACK_V1 " '
+                  index($0, marker) {
+                    marker_offset = index($0, marker)
+                    candidate = substr($0, marker_offset + length(marker))
+                    if (candidate ~ /^[[:space:]]*\{.*\}[[:space:]]*$/) {
+                      sub(/^[[:space:]]*/, "", candidate)
+                      sub(/[[:space:]]*$/, "", candidate)
+                      print candidate
+                      exit
+                    }
+                  }
+                ' > "$preflight_fallback_status"; then
+                preflight_history_incomplete=true
+                continue
+              fi
+              if [[ ! -s "$preflight_fallback_status" ]] ||
+                ! jq -e \
+                  --arg expected_run_url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${preflight_fallback_run_id}" \
+                  '.run_url == $expected_run_url' \
+                  "$preflight_fallback_status" >/dev/null 2>&1; then
+                continue
+              fi
+
+              preflight_fallback_records_before="$(wc -l < "$preflight_status_records")"
+              write_preflight_blocked_status \
+                "$preflight_fallback_status" \
+                "$preflight_status_records"
+              preflight_fallback_records_after="$(wc -l < "$preflight_status_records")"
+              if (( preflight_fallback_records_after > preflight_fallback_records_before )); then
+                preflight_fallback_record_count=$((preflight_fallback_record_count + 1))
+                if (( preflight_fallback_record_count >= MAX_RECENT_PREFLIGHT_BLOCKS )); then
+                  break 2
+                fi
+              fi
+            done
+
+            if (( preflight_fallback_run_page_count < PREFLIGHT_FALLBACK_RUN_PAGE_SIZE )); then
+              break
+            fi
+            preflight_fallback_run_page=$((preflight_fallback_run_page + 1))
+          done
+
+          if [[ -s "$preflight_status_records" || "$preflight_history_incomplete" == true ]]; then
+            {
+              echo "## Recent blocked Playwright browser-cache canary preflights"
+              if [[ "$preflight_history_incomplete" == true ]]; then
+                echo
+                echo "- History: Incomplete. Some recent blocked records could not be read; validated records already found are retained below."
+              fi
+              while IFS=$'\t' read -r recorded_at run_url; do
+                echo "- Status: \`blocked\`"
+                echo "- Reason: Platform preflight did not pass, so canary status collection did not run."
+                echo "- Recorded: \`${recorded_at}\`"
+                echo "- Workflow run: [open run](${run_url})"
+                echo
+              done < <(
+                awk '!seen[$0]++' "$preflight_status_records" |
+                  LC_ALL=C sort -t $'\t' -k1,1r |
+                  sed -n "1,${MAX_RECENT_PREFLIGHT_BLOCKS}p"
+              )
+              echo "Raw inputs, artifact contents, and runner-local paths are omitted from this status."
+            } > "$PREFLIGHT_STATUS_MARKDOWN"
+          fi
+          if [[ -s "$PREFLIGHT_STATUS_MARKDOWN" ]]; then
+            cat "$PREFLIGHT_STATUS_MARKDOWN" >> "$STATUS_MARKDOWN"
+          fi
+          cat "$STATUS_MARKDOWN" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Resolve Playwright browser cache key
+        id: playwright
+        shell: bash
+        run: |
+          set -euo pipefail
+          playwright_version="$(
+            pnpm --filter @workspace/vendor-watch exec playwright --version \
+              | awk '{ print $2 }'
+          )"
+          if [[ -z "$playwright_version" ]]; then
+            echo "::error title=Playwright version unavailable::Could not resolve the installed Playwright version for browser caching."
+            exit 1
+          fi
+          echo "version=$playwright_version" >> "$GITHUB_OUTPUT"
+          echo "runner_os=${RUNNER_OS:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "runner_arch=${RUNNER_ARCH:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "runner_image_os=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "runner_image_version=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "runner_image=${ImageOS:-unknown}-${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Playwright browser cache
+        id: playwright-cache
+        uses: actions/cache/restore@6849a6489940f00c2f30c0fb92c6274307ccb58a # v4.1.2
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browsers-verified-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.runner_image }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Chromium and Firefox
+        id: browser-install
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: |
+          set -o pipefail
+          if ! pnpm --filter @workspace/vendor-watch exec playwright install --with-deps chromium firefox \
+            2>&1 | tee "$RUNNER_TEMP/vendor-watch-browser-install.log"; then
+            echo "::error title=Playwright browser installation failed::Browser binaries and native runner libraries could not be installed by the regular release check."
+            exit 1
+          fi
+
+      - name: Summarize Playwright browser setup
+        if: ${{ always() && steps.playwright.outcome == 'success' && steps.playwright-cache.outcome == 'success' }}
+        env:
+          PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
+          CHROMIUM_INSTALL_OUTCOME: ${{ steps.browser-install.outcome }}
+          PLAYWRIGHT_VERSION: ${{ steps.playwright.outputs.version }}
+          RUNNER_OS: ${{ steps.playwright.outputs.runner_os }}
+          RUNNER_ARCH: ${{ steps.playwright.outputs.runner_arch }}
+          RUNNER_IMAGE_OS: ${{ steps.playwright.outputs.runner_image_os }}
+          RUNNER_IMAGE_VERSION: ${{ steps.playwright.outputs.runner_image_version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Playwright browser setup"
+            if [[ "$PLAYWRIGHT_CACHE_HIT" == "true" ]]; then
+              echo "Cache hit: restored Playwright browsers from the cache."
+            else
+              if [[ "$CHROMIUM_INSTALL_OUTCOME" == "success" ]]; then
+                echo "Cache miss: Chromium and Firefox installation completed; browser files are ready for caching."
+              else
+                echo "Cache miss: browser installation did not complete; no usable browser cache was created."
+              fi
+              echo
+              echo "Cache key components:"
+              printf -- "- Playwright version: \`%s\`\n" "$PLAYWRIGHT_VERSION"
+              printf -- "- Runner OS: \`%s\`\n" "$RUNNER_OS"
+              printf -- "- Runner architecture: \`%s\`\n" "$RUNNER_ARCH"
+              printf -- "- Runner image OS: \`%s\`\n" "$RUNNER_IMAGE_OS"
+              printf -- "- Runner image version: \`%s\`\n" "$RUNNER_IMAGE_VERSION"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Summarize unavailable Playwright cache status after version-resolution failure
+        if: ${{ always() && steps.playwright.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Playwright browser setup"
+            echo "Cache status unavailable: Playwright version resolution failed."
+            echo "A cache hit or miss could not be determined."
+            echo
+            echo "Credentials and raw runner metadata are omitted from this summary."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Summarize unavailable Playwright cache status after cache-restoration failure
+        if: ${{ always() && steps.playwright.outcome == 'success' && steps.playwright-cache.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Playwright browser setup"
+            echo "Cache status unavailable: Playwright browser cache restoration failed."
+            echo "A cache hit or miss could not be determined."
+            echo
+            echo "Credentials and raw runner metadata are omitted from this summary."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Summarize Playwright browser installation failure
+        if: ${{ always() && steps.browser-install.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Playwright browser installation failure"
+            echo "Browser binaries and native runner libraries could not be installed by the regular release check."
+            echo
+            echo "The regular release check did not restore browser binaries from cache, and the combined browser and host-dependency installation failed."
+            echo
+            echo "The browser installation step log contains the installation output."
+            echo
+            echo "Credentials, preview URLs, and raw runner metadata are omitted from this summary."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install Playwright host dependencies for restored browsers
+        id: browser-host-dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: |
+          set -o pipefail
+          if ! pnpm --filter @workspace/vendor-watch exec playwright install-deps chromium firefox \
+            2>&1 | tee "$RUNNER_TEMP/vendor-watch-browser-host-dependencies.log"; then
+            echo "::error title=Restored Playwright host dependency installation failed::Native runner libraries could not be installed for the restored browser cache. Browser binaries were restored separately and were not downloaded by this check."
+            exit 1
+          fi
+
+      - name: Summarize restored browser host dependency installation failure
+        if: ${{ always() && steps.browser-host-dependencies.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Restored Playwright host dependency installation failure"
+            echo "Native runner libraries could not be installed for the restored browser cache."
+            echo
+            echo "This failure occurred during host-dependency installation, after browser binaries were restored. This setup path did not download browser binaries."
+            echo
+            echo "The host-dependency installation step log contains the installation output."
+            echo
+            echo "Credentials, preview URLs, and raw runner metadata are omitted from this summary."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke-test Chromium and Firefox launches
+        id: browser-smoke
+        if: ${{ (steps.playwright-cache.outputs.cache-hit == 'true' && steps.browser-host-dependencies.outcome == 'success') || (steps.playwright-cache.outputs.cache-hit != 'true' && steps.browser-install.outcome == 'success') }}
+        run: |
+          set -o pipefail
+          if ! pnpm --filter @workspace/vendor-watch run test:e2e:smoke-browsers \
+            2>&1 | tee "$RUNNER_TEMP/vendor-watch-browser-smoke.log"; then
+            echo "::error title=Playwright browser launch failed::Chromium or Firefox could not launch. The browser binary may be installed while native host libraries are missing. Install with host dependencies using 'pnpm --filter @workspace/vendor-watch exec playwright install --with-deps chromium firefox'."
+            exit 1
+          fi
+
+      - name: Save verified Playwright browser cache
+        if: ${{ success() && steps.playwright-cache.outputs.cache-hit != 'true' && steps.browser-install.outcome == 'success' && steps.browser-smoke.outcome == 'success' }}
+        uses: actions/cache/save@6849a6489940f00c2f30c0fb92c6274307ccb58a # v4.1.2
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-browsers-verified-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.runner_image }}-${{ steps.playwright.outputs.version }}
+
+      - name: Summarize browser launch failure
+        if: ${{ always() && steps.browser-smoke.outcome == 'failure' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "## Playwright browser launch failure"
+            echo "Chromium or Firefox could not launch after browser setup completed."
+            echo
+            echo "The browser launch check ran after browser binaries and native host-dependency setup completed. The browser installation may be incomplete or incompatible with the runner."
+            echo
+            echo "The browser smoke-test step log contains the launch output."
+            echo
+            echo "Credentials, preview URLs, and raw runner metadata are omitted from this summary."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Initialize preview diagnostics
+        run: |
+          : > "$RUNNER_TEMP/vendor-watch-preview-health.log"
+          : > "$RUNNER_TEMP/vendor-watch-preview-startup.log"
+          echo "Preview validation and startup diagnostics initialized." \
+            | tee -a "$RUNNER_TEMP/vendor-watch-preview-startup.log"
+
+      - name: Provision commit-pinned Replit preview
+        id: preview
+        env:
+          PROVISIONER_URL: ${{ vars.REPLIT_PREVIEW_PROVISIONER_URL }}
+          PROVISIONER_TOKEN: ${{ secrets.REPLIT_PREVIEW_PROVISIONER_TOKEN }}
+          RUN_ID: ${{ github.run_id }}
+          REPOSITORY: ${{ github.repository }}
+          STARTUP_LOG: ${{ runner.temp }}/vendor-watch-preview-startup.log
+        run: |
+          set -euo pipefail
+          node --input-type=module <<'NODE' 2>&1 | tee -a "$STARTUP_LOG"
+          import fs from "node:fs";
+
+          const required = (name) => {
+            const value = process.env[name]?.trim();
+            if (!value) throw new Error(`${name} is not configured.`);
+            return value;
+          };
+          const isReplitHost = (hostname) => {
+            const host = hostname.toLowerCase();
+            return host.endsWith(".replit.dev") ||
+              host.endsWith(".replit.app") ||
+              host.endsWith(".repl.co");
+          };
+          const parseReplitUrl = (value, label, { developmentOnly = false } = {}) => {
+            let url;
+            try {
+              url = new URL(value);
+            } catch {
+              throw new Error(`${label} must be an absolute URL.`);
+            }
+            if (url.protocol !== "https:") {
+              throw new Error(`${label} must use https.`);
+            }
+            if (url.username || url.password || url.search || url.hash) {
+              throw new Error(`${label} must not include credentials, query parameters, or fragments.`);
+            }
+            if (!isReplitHost(url.hostname)) {
+              throw new Error(`${label} must point to a Replit host.`);
+            }
+            if (developmentOnly && url.hostname.toLowerCase().endsWith(".replit.app")) {
+              throw new Error("The provisioner returned a published Replit app instead of a development preview.");
+            }
+            return url;
+          };
+          const output = (name, value) => {
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
+          };
+
+          const provisioner = parseReplitUrl(required("PROVISIONER_URL"), "REPLIT_PREVIEW_PROVISIONER_URL");
+          const releaseCommitPattern = required("RELEASE_COMMIT_PATTERN");
+          const commit = required("RELEASE_COMMIT").toLowerCase();
+          if (!new RegExp(releaseCommitPattern, "i").test(commit)) {
+            throw new Error("release_commit must be a full 40-character commit SHA.");
+          }
+
+          const response = await fetch(new URL("/v1/preview-leases", provisioner), {
+            method: "POST",
+            headers: {
+              Accept: "application/json",
+              Authorization: `Bearer ${required("PROVISIONER_TOKEN")}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              repository: required("REPOSITORY"),
+              commit_sha: commit,
+              github_run_id: required("RUN_ID"),
+              purpose: "vendor-watch-release-check",
+              lease_ttl_seconds: 3600,
+            }),
+            signal: AbortSignal.timeout(30_000),
+          });
+          if (!response.ok) {
+            throw new Error(`Preview provisioner returned HTTP ${response.status}.`);
+          }
+
+          let lease;
+          try {
+            lease = await response.json();
+          } catch {
+            throw new Error("Preview provisioner returned invalid JSON.");
+          }
+          if (!lease || typeof lease !== "object") {
+            throw new Error("Preview provisioner returned an invalid lease.");
+          }
+
+          const leaseId = typeof lease.lease_id === "string" ? lease.lease_id.trim() : "";
+          if (!leaseId) {
+            throw new Error("Preview provisioner returned a lease without an ID.");
+          }
+          // Write this before validating the rest of the handoff so a malformed
+          // response cannot orphan a lease that the provisioner already started.
+          output("lease_id", encodeURIComponent(leaseId));
+
+          const returnedCommit = typeof lease.commit_sha === "string"
+            ? lease.commit_sha.trim().toLowerCase()
+            : "";
+          if (!returnedCommit || returnedCommit !== commit) {
+            throw new Error("Preview provisioner did not confirm the requested commit.");
+          }
+
+          const origin = parseReplitUrl(
+            typeof lease.origin === "string" ? lease.origin.trim() : "",
+            "preview origin",
+            { developmentOnly: true },
+          );
+          const diagnostics = parseReplitUrl(
+            typeof lease.diagnostics_url === "string" ? lease.diagnostics_url.trim() : "",
+            "preview diagnostics URL",
+          );
+          const normalizedOrigin = `${origin.origin}/`;
+
+          fs.appendFileSync(
+            process.env.GITHUB_ENV,
+            `VENDOR_WATCH_E2E_BASE_URL=${normalizedOrigin}\n`,
+          );
+          output("origin", normalizedOrigin);
+          output("diagnostics_url", diagnostics.href);
+          console.log(`Provisioned commit ${commit} at ${normalizedOrigin}`);
+          NODE
+
+      - name: Request and wait for Replit preview health
+        env:
+          PREVIEW_URL: ${{ steps.preview.outputs.origin }}
+        run: |
+          set -euo pipefail
+          health_log="$RUNNER_TEMP/vendor-watch-preview-health.log"
+          startup_log="$RUNNER_TEMP/vendor-watch-preview-startup.log"
+          touch "$health_log" "$startup_log"
+          health_url="${PREVIEW_URL}api/healthz"
+          echo "Waiting for $health_url" | tee -a "$health_log" "$startup_log"
+
+          for attempt in $(seq 1 60); do
+            body="$(mktemp)"
+            if status="$(curl \
+              --silent \
+              --show-error \
+              --output "$body" \
+              --write-out "%{http_code}" \
+              --max-time 10 \
+              --max-redirs 0 \
+              "$health_url" 2>>"$health_log")"; then
+              :
+            else
+              status="000"
+            fi
+            response="$(head -c 500 "$body" | tr '\n' ' ')"
+            printf 'attempt=%s status=%s response=%s\n' "$attempt" "$status" "$response" \
+              | tee -a "$health_log" "$startup_log"
+
+            if [[ "$status" == "200" ]] && node -e '
+              const fs = require("node:fs");
+              try {
+                process.exit(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).status === "ok" ? 0 : 1);
+              } catch {
+                process.exit(1);
+              }
+            ' "$body"; then
+              echo "Replit preview is ready." | tee -a "$health_log" "$startup_log"
+              exit 0
+            fi
+
+            rm -f "$body"
+            sleep 5
+          done
+
+          echo "Replit preview did not become healthy; refusing to start Playwright." \
+            | tee -a "$health_log" "$startup_log" >&2
+          exit 1
+
+      - name: Run release-critical browser checks
+        id: recovery_check
+        run: pnpm --filter @workspace/vendor-watch run test:e2e:release-check
+
+      - name: Collect provisioner logs and release preview lease
+        if: ${{ always() }}
+        env:
+          DIAGNOSTICS_URL: ${{ steps.preview.outputs.diagnostics_url }}
+          LEASE_ID: ${{ steps.preview.outputs.lease_id }}
+          PROVISIONER_TOKEN: ${{ secrets.REPLIT_PREVIEW_PROVISIONER_TOKEN }}
+          PROVISIONER_URL: ${{ vars.REPLIT_PREVIEW_PROVISIONER_URL }}
+          PROVISIONER_LOG: ${{ runner.temp }}/vendor-watch-preview-provisioner.log
+          STARTUP_LOG: ${{ runner.temp }}/vendor-watch-preview-startup.log
+          RECOVERY_CHECK_OUTCOME: ${{ steps.recovery_check.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${DIAGNOSTICS_URL:-}" ]]; then
+            echo "Collecting provisioner diagnostics." | tee -a "$STARTUP_LOG"
+            if ! curl \
+              --fail \
+              --silent \
+              --show-error \
+              --max-time 20 \
+              --header "Authorization: Bearer ${PROVISIONER_TOKEN}" \
+              "$DIAGNOSTICS_URL" > "$PROVISIONER_LOG"; then
+              echo "Provisioner diagnostics could not be collected." \
+                | tee -a "$STARTUP_LOG" >&2
+              : > "$PROVISIONER_LOG"
+            fi
+          else
+            : > "$PROVISIONER_LOG"
+          fi
+
+          if [[ -n "${LEASE_ID:-}" ]]; then
+            node --input-type=module <<'NODE' 2>&1 | tee -a "$STARTUP_LOG"
+            const summaryFile = await import("node:fs");
+            const appendSummary = (content) => {
+              const summaryPath = process.env.GITHUB_STEP_SUMMARY?.trim();
+              if (summaryPath) {
+                summaryFile.appendFileSync(summaryPath, `${content}\n`);
+              }
+            };
+            if (process.env.RECOVERY_CHECK_OUTCOME === "failure") {
+              appendSummary(
+                [
+                  "## Preview release-check test failure",
+                  "",
+                  "A release-critical browser check failed; preview teardown ran separately.",
+                ].join("\n"),
+              );
+            }
+            try {
+            const required = (name) => {
+              const value = process.env[name]?.trim();
+              if (!value) throw new Error(`${name} is not configured.`);
+              return value;
+            };
+
+            const base = process.env.PROVISIONER_URL?.trim();
+            if (!base) throw new Error("Cannot release preview lease: provisioner URL is missing.");
+            let url;
+            try {
+              url = new URL(base);
+            } catch {
+              throw new Error("Cannot release preview lease: provisioner URL is invalid.");
+            }
+            if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash) {
+              throw new Error("Cannot release preview lease: provisioner URL is unsafe.");
+            }
+            const host = url.hostname.toLowerCase();
+            if (!host.endsWith(".replit.dev") && !host.endsWith(".replit.app") && !host.endsWith(".repl.co")) {
+              throw new Error("Cannot release preview lease: provisioner is not hosted by Replit.");
+            }
+            const cleanupUrl = new URL(`/v1/preview-leases/${process.env.LEASE_ID}`, url);
+            const maxAttempts = Number(
+              required("PREVIEW_LEASE_CLEANUP_MAX_ATTEMPTS"),
+            );
+            const retryDelayMs = Number(
+              required("PREVIEW_LEASE_CLEANUP_RETRY_DELAY_MS"),
+            );
+            if (
+              !Number.isSafeInteger(maxAttempts) ||
+              maxAttempts <= 0 ||
+              !Number.isSafeInteger(retryDelayMs) ||
+              retryDelayMs <= 0
+            ) {
+              throw new Error("Preview lease cleanup retry policy is invalid.");
+            }
+
+              for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+                let response;
+                try {
+                  response = await fetch(cleanupUrl, {
+                    method: "DELETE",
+                    headers: {
+                      Accept: "application/json",
+                      Authorization: `Bearer ${process.env.PROVISIONER_TOKEN}`,
+                    },
+                    signal: AbortSignal.timeout(30_000),
+                  });
+                } catch {
+                  if (attempt === maxAttempts) {
+                    throw new Error(
+                      "Preview lease cleanup failed after transient network errors.",
+                    );
+                  }
+                  console.log(
+                    `Preview lease cleanup attempt ${attempt} encountered a transient network error; retrying.`,
+                  );
+                  await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+                  continue;
+                }
+
+                if (response.ok || response.status === 404) {
+                  break;
+                }
+
+                if (response.status >= 500 && response.status <= 599) {
+                  if (attempt === maxAttempts) {
+                    throw new Error(
+                      `Preview lease cleanup returned HTTP ${response.status} after ${maxAttempts} attempts.`,
+                    );
+                  }
+                  console.log(
+                    `Preview lease cleanup attempt ${attempt} returned HTTP ${response.status}; retrying.`,
+                  );
+                  await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+                  continue;
+                }
+
+                throw new Error(`Preview lease cleanup returned HTTP ${response.status}.`);
+              }
+            } catch (error) {
+              const message =
+                error instanceof Error ? error.message : "unknown cleanup failure";
+              const status = message.match(/\bHTTP (\d{3})\b/)?.[1];
+              const category = status
+                ? `HTTP ${status}`
+                : message.startsWith("Cannot release preview lease:") ||
+                    message === "Preview lease cleanup retry policy is invalid."
+                  ? "configuration error"
+                  : "network error";
+              appendSummary(
+                [
+                  "## Preview release-check teardown failure",
+                  "",
+                  `Preview lease \`${process.env.LEASE_ID}\` could not be released: ${category}.`,
+                  "",
+                  "This teardown failure is separate from the release-check test result.",
+                ].join("\n"),
+              );
+              throw error;
+            }
+            console.log("Released Replit preview lease.");
+          NODE
+          else
+            echo "No preview lease was created; nothing to clean up." \
+              | tee -a "$STARTUP_LOG"
+          fi
+
+      - name: Upload release-check diagnostics
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vendor-watch-release-check-diagnostics
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/vendor-watch-preview-health.log
+            ${{ runner.temp }}/vendor-watch-preview-startup.log
+            ${{ runner.temp }}/vendor-watch-preview-provisioner.log
+            ${{ runner.temp }}/vendor-watch-browser-cache-canary-status.md
+            artifacts/vendor-watch/test-results/auth/
+            artifacts/vendor-watch/playwright-report/

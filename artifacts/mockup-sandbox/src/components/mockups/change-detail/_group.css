@@ -1,0 +1,94 @@
+@import url('https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@10..48,500;10..48,600;10..48,700&family=DM+Sans:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap');
+:root {
+  --button-outline: rgba(28, 43, 52, 0.11);
+  --badge-outline: rgba(28, 43, 52, 0.06);
+  --opaque-button-border-intensity: -8;
+  --elevate-1: rgba(28, 43, 52, 0.035);
+  --elevate-2: rgba(28, 43, 52, 0.07);
+  --background: 42 24% 94%;
+  --foreground: 202 29% 17%;
+  --border: 38 16% 84%;
+  --input: 38 16% 80%;
+  --ring: 170 47% 37%;
+  --card: 42 28% 97%;
+  --card-foreground: 202 29% 17%;
+  --card-border: 39 17% 87%;
+  --sidebar: 201 31% 17%;
+  --sidebar-foreground: 40 27% 91%;
+  --sidebar-border: 201 23% 25%;
+  --sidebar-primary: 166 48% 45%;
+  --sidebar-primary-foreground: 201 31% 13%;
+  --sidebar-accent: 199 24% 24%;
+  --sidebar-accent-foreground: 41 28% 94%;
+  --popover: 42 28% 97%;
+  --popover-foreground: 202 29% 17%;
+  --popover-border: 39 17% 87%;
+  --primary: 170 47% 37%;
+  --primary-foreground: 42 28% 97%;
+  --secondary: 39 18% 88%;
+  --secondary-foreground: 202 29% 22%;
+  --muted: 39 16% 89%;
+  --muted-foreground: 201 12% 44%;
+  --accent: 35 75% 52%;
+  --accent-foreground: 202 29% 17%;
+  --destructive: 4 65% 48%;
+  --destructive-foreground: 42 28% 97%;
+  --chart-1: 170 47% 37%;
+  --chart-2: 35 75% 52%;
+  --chart-3: 4 65% 48%;
+  --chart-4: 199 43% 49%;
+  --chart-5: 202 29% 29%;
+  --app-font-sans: 'DM Sans', sans-serif;
+  --app-font-display: 'Bricolage Grotesque', sans-serif;
+  --app-font-mono: 'Space Mono', monospace;
+  --radius: 0.8rem;
+  --shadow-sm: 0 2px 8px rgba(47, 54, 47, 0.045);
+  --shadow: 0 12px 30px rgba(47, 54, 47, 0.07);
+  --shadow-lg: 0 22px 50px rgba(47, 54, 47, 0.12);
+  --tracking-normal: 0em;
+  --spacing: 0.25rem;
+  --primary-border: hsl(var(--primary));
+  --secondary-border: hsl(var(--secondary));
+  --muted-border: hsl(var(--muted));
+  --accent-border: hsl(var(--accent));
+  --destructive-border: hsl(var(--destructive));
+}
+
+.dark {
+  --background: 201 31% 13%;
+  --foreground: 41 28% 94%;
+  --border: 201 23% 25%;
+  --input: 201 23% 29%;
+  --ring: 166 48% 45%;
+  --card: 201 27% 17%;
+  --card-foreground: 41 28% 94%;
+  --card-border: 201 23% 25%;
+  --sidebar: 201 35% 10%;
+  --sidebar-foreground: 41 28% 94%;
+  --sidebar-border: 201 23% 20%;
+  --sidebar-primary: 166 48% 45%;
+  --sidebar-primary-foreground: 201 35% 10%;
+  --sidebar-accent: 201 27% 20%;
+  --sidebar-accent-foreground: 41 28% 94%;
+  --popover: 201 27% 17%;
+  --popover-foreground: 41 28% 94%;
+  --popover-border: 201 23% 25%;
+  --primary: 166 48% 45%;
+  --primary-foreground: 201 35% 10%;
+  --secondary: 201 23% 25%;
+  --secondary-foreground: 41 28% 94%;
+  --muted: 201 24% 21%;
+  --muted-foreground: 201 12% 65%;
+  --accent: 35 75% 52%;
+  --accent-foreground: 201 35% 10%;
+  --destructive: 4 65% 56%;
+  --destructive-foreground: 201 35% 10%;
+  --chart-1: 166 48% 45%;
+  --chart-2: 35 75% 52%;
+  --chart-3: 4 65% 56%;
+  --chart-4: 199 43% 55%;
+  --chart-5: 41 28% 80%;
+}
+
+
+body {font-family: var(--app-font-sans);min-width:320px;background:hsl(var(--background));color:hsl(var(--foreground));} .font-display{font-family:var(--app-font-display);} .font-mono{font-family:var(--app-font-mono);} .font-sans{font-family:var(--app-font-sans);} button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid #397c70;outline-offset:3px;}

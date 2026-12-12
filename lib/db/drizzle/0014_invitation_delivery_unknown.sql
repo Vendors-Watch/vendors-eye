@@ -1,0 +1,1 @@
+ALTER TABLE "vendor_watch_invitations" ADD COLUMN "delivery_unknown" boolean DEFAULT false NOT NULL;

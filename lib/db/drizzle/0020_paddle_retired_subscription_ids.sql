@@ -1,0 +1,1 @@
+ALTER TABLE "vendor_watch_subscriptions" ADD COLUMN "retired_paddle_subscription_ids" jsonb DEFAULT '[]'::jsonb NOT NULL;
